@@ -41,6 +41,22 @@ ctest --test-dir build_offline --output-on-failure
 g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-sanitize-recover=all ...
 ```
 
+## 实测验证效果
+
+以下图表均由本仓库 C++ 库 (`libruckig.so`) 在 4 份天机 Marvin M6 双臂 14 轴真实 IK 数据（200 Hz / 106.89 s / 21,378 帧）上直接实测导出：
+
+### 1. 裸 IK 剧烈跳变平滑效果（`dls_raw` 最剧烈窗口：`J5_R`，单拍 `Δq = 2.953 rad`）
+
+![天机 14 轴真实数据平滑效果](doc/tianji_14dof_smoothing.png)
+
+### 2. 双臂 14 轴多轴时间同步与全长峰值加加速度抑制
+
+![14 轴多轴时间同步与峰值加加速度对比](doc/tianji_14dof_sync_and_limits.png)
+
+### 3. 200 Hz 在线实时耗时与同步精度（4 × 21,377 = 85,508 次 `update()`）
+
+![14 轴在线实时性能与同步误差统计](doc/tianji_14dof_latency_and_sync_err.png)
+
 ## 实测验证指标
 
 - **单元测试**：`test-target`（含 262,144 条随机轨迹及全部 P0/P1/P2 回归套件）
