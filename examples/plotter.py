@@ -6,7 +6,7 @@ import numpy as np
 
 class Plotter:
     @staticmethod
-    def _plot_data(  # ruff:ignore[too-many-arguments, too-many-branches, too-many-positional-arguments]
+    def _plot_data(  # ruff:ignore[too-many-parameters, too-many-branches, too-many-positional-parameters]
         path,
         inp,
         taxis,
@@ -93,7 +93,7 @@ class Plotter:
         )
 
     @staticmethod
-    def plot_trajectory(  # ruff:ignore[too-many-arguments, too-many-positional-arguments]
+    def plot_trajectory(  # ruff:ignore[too-many-parameters, too-many-positional-parameters]
         filename,
         ruckig,
         inp,

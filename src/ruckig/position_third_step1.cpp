@@ -392,6 +392,20 @@ void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, doub
         }
     }
 
+    auto has_dup_time_dir = [&](double t_cand, Profile::Direction dir) -> bool {
+        for (auto it = valid_profiles.cbegin(); it != profile; ++it) {
+            if (it->direction != dir) {
+                continue;
+            }
+            const double t_ex = it->t_sum.back();
+            const double tol = 1e-9 * std::max({1.0, t_cand, t_ex});
+            if (std::abs(t_cand - t_ex) <= tol) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     for (double t: roots_acc0) {
         const double tol_min = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc0), std::abs(t_max_acc0));
         const double tol_max = tol_min;
@@ -432,6 +446,28 @@ void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, doub
             add_profile(profile);
             if (return_after_found) {
                 return;
+            }
+        }
+    }
+
+    // Exact boundary recovery for t[6]==0 (t = t_min_acc0) against FMA/1-ULP root sign drift
+    if (aMax != 0.0) {
+        const double tol_acc0 = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc0), std::abs(t_max_acc0));
+        if (t_min_acc0 > 0.0 && t_min_acc0 <= t_max_acc0 + tol_acc0) {
+            profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
+            profile->t[1] = h3_acc0 - 2*t_min_acc0 + jMax/aMax*t_min_acc0*t_min_acc0;
+            profile->t[2] = t_min_acc0;
+            profile->t[3] = 0;
+            profile->t[4] = 0;
+            profile->t[5] = 0;
+            profile->t[6] = 0;
+
+            if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin)
+                && !has_dup_time_dir(profile->t_sum.back(), profile->direction)) {
+                add_profile(profile);
+                if (return_after_found) {
+                    return;
+                }
             }
         }
     }
@@ -491,6 +527,36 @@ void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, doub
             if (return_after_found) {
                 return;
             }
+        }
+    }
+
+    // Exact boundary recovery for t[0]==0 (t = 0) and t[2]==0 (t = t_min_acc1) against FMA/1-ULP root sign drift
+    if (aMin != 0.0) {
+        const double tol_acc1 = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc1), std::abs(t_max_acc1));
+        auto try_acc1_boundary = [&](double t_b, double t0_b, double t2_b) -> bool {
+            const double t_ref_acc1 = std::max({std::abs(t_b), std::abs(aMin/jMax), std::abs(t_max_acc1)});
+            profile->t[0] = t0_b;
+            profile->t[1] = 0;
+            profile->t[2] = clamp_tiny_neg_t(t2_b, t_ref_acc1, jMax);
+            profile->t[3] = 0;
+            profile->t[4] = 0;
+            profile->t[5] = h3_acc1 - (2*a0 + jMax*t_b)*t_b/aMin;
+            profile->t[6] = clamp_tiny_neg_t((af - aMin)/jMax, std::max(std::abs(af), std::abs(aMin))/jMax, jMax);
+
+            if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC1, true>(jMax, vMax, vMin, aMax, aMin)
+                && !has_dup_time_dir(profile->t_sum.back(), profile->direction)) {
+                add_profile(profile);
+                return return_after_found;
+            }
+            return false;
+        };
+        if (t_min_acc1 <= tol_acc1 && t_max_acc1 >= -tol_acc1) {
+            if (try_acc1_boundary(0.0, 0.0, (a0 - aMin)/jMax)) {
+                return;
+            }
+        }
+        if (t_min_acc1 > 0.0 && t_min_acc1 <= t_max_acc1 + tol_acc1) {
+            try_acc1_boundary(t_min_acc1, t_min_acc1, 0.0);
         }
     }
 }
