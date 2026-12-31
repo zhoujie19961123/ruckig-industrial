@@ -59,6 +59,19 @@ public:
     // Max. 2 intervals can be blocked: called a and b with corresponding profiles, order does not matter
     std::optional<Interval> a, b;
 
+    inline static double dedup_time_tol(double t_a, double t_b, double t_scale = 0.0) {
+        return 1e-9 * std::max({t_scale, t_a, t_b});
+    }
+
+    template<size_t N>
+    inline static double profile_time_scale(const std::array<Profile, N>& valid_profiles, size_t count) {
+        double t_max {0.0};
+        for (size_t k = 0; k < count; ++k) {
+            t_max = std::max(t_max, valid_profiles[k].t_sum.back());
+        }
+        return t_max;
+    }
+
     template<size_t N>
     static bool pair_count5_intervals(const std::array<Profile, N>& valid_profiles, size_t idx_min, std::optional<Interval>& out_a, std::optional<Interval>& out_b) {
         const size_t idx_else_1 = (idx_min + 1) % 5;
@@ -108,7 +121,8 @@ public:
 
         if (iv_b.left < iv_a.right) {
             const double overlap = iv_a.right - iv_b.left;
-            const double tol = 1e-9 * std::max({1.0, iv_a.right, iv_b.left});
+            const double t_scale = std::max(profile_time_scale<N>(valid_profiles, 5), t_min_val);
+            const double tol = dedup_time_tol(iv_a.right, iv_b.left, t_scale);
             if (overlap > tol) {
                 return false;
             }
@@ -140,9 +154,10 @@ public:
         // If the minimum cluster contains an opposite-direction profile within tolerance
         // (e.g. a.left jittered slightly below t_min), pick the representative yielding even parity.
         const double t0 = valid_profiles[ord[0]].t_sum.back();
+        const double t_scale = valid_profiles[ord[4]].t_sum.back();
         for (size_t k = 1; k < 5; ++k) {
             const double tk = valid_profiles[ord[k]].t_sum.back();
-            const double tol = 1e-9 * std::max({1.0, t0, tk});
+            const double tol = dedup_time_tol(t0, tk, t_scale);
             if (std::abs(tk - t0) > tol) {
                 break;
             }
@@ -156,6 +171,7 @@ public:
     //! Check whether a count==3 profile set contains an opposite-direction seam duplicate
     template<size_t N>
     static bool has_count3_mixed_seam(const std::array<Profile, N>& valid_profiles) {
+        const double t_scale = profile_time_scale<N>(valid_profiles, 3);
         for (size_t i = 0; i < 3; ++i) {
             for (size_t j = i + 1; j < 3; ++j) {
                 if (valid_profiles[i].direction == valid_profiles[j].direction) {
@@ -163,7 +179,7 @@ public:
                 }
                 const double ti = valid_profiles[i].t_sum.back();
                 const double tj = valid_profiles[j].t_sum.back();
-                const double tol = 1e-9 * std::max({1.0, ti, tj});
+                const double tol = dedup_time_tol(ti, tj, t_scale);
                 if (std::abs(ti - tj) <= tol) {
                     return true;
                 }
@@ -193,6 +209,7 @@ public:
         size_t num_clusters {0};
         size_t min_cluster_size {0};
         size_t mixed_redundant {0};
+        const double t_scale = valid_profiles[ord[4]].t_sum.back();
         size_t i {0};
         while (i < 5) {
             const bool first_cluster = (i == 0);
@@ -202,7 +219,7 @@ public:
             while (j < 5) {
                 const double t_prev = valid_profiles[ord[j - 1]].t_sum.back();
                 const double t_cur = valid_profiles[ord[j]].t_sum.back();
-                const double tol = 1e-9 * std::max({1.0, t_prev, t_cur});
+                const double tol = dedup_time_tol(t_prev, t_cur, t_scale);
                 if (std::abs(t_cur - t_prev) > tol) {
                     break;
                 }
@@ -248,8 +265,9 @@ public:
         size_t clusters {1};
         size_t min_size {1};
         bool in_first {true};
+        const double t_scale = ts[count - 1];
         for (size_t k = 1; k < count; ++k) {
-            const double tol = 1e-9 * std::max({1.0, ts[k - 1], ts[k]});
+            const double tol = dedup_time_tol(ts[k - 1], ts[k], t_scale);
             if (std::abs(ts[k] - ts[k - 1]) > tol) {
                 ++clusters;
                 in_first = false;
@@ -272,15 +290,20 @@ public:
         bool cancelled_seam_pair {false};
         while (count > 5 || (count >= 4 && count % 2 == 0) || (count == 5 && needs_count5_deduplication<N>(valid_profiles, collapse_3_clusters)) || (count == 3 && has_count3_mixed_seam<N>(valid_profiles))) {
             size_t idx_min = 0;
+            double t_scale = valid_profiles[0].t_sum.back();
             for (size_t k = 1; k < count; ++k) {
-                if (valid_profiles[k].t_sum.back() < valid_profiles[idx_min].t_sum.back()) {
+                const double tk = valid_profiles[k].t_sum.back();
+                if (tk < valid_profiles[idx_min].t_sum.back()) {
                     idx_min = k;
+                }
+                if (tk > t_scale) {
+                    t_scale = tk;
                 }
             }
             const double t_min_val = valid_profiles[idx_min].t_sum.back();
             auto in_min_cluster = [&](size_t k) {
                 const double tk = valid_profiles[k].t_sum.back();
-                const double tol = 1e-9 * std::max({1.0, t_min_val, tk});
+                const double tol = dedup_time_tol(t_min_val, tk, t_scale);
                 return std::abs(tk - t_min_val) <= tol;
             };
             size_t min_cluster_size {0};
@@ -307,7 +330,7 @@ public:
                     const double ti = valid_profiles[i].t_sum.back();
                     const double tj = valid_profiles[j].t_sum.back();
                     const double diff = std::abs(ti - tj);
-                    const double tol = 1e-9 * std::max({1.0, ti, tj});
+                    const double tol = dedup_time_tol(ti, tj, t_scale);
                     if (diff <= tol && diff < best_diff) {
                         best_diff = diff;
                         best_i = i;
@@ -344,7 +367,7 @@ public:
                     while (ce < count) {
                         const double t_prev = valid_profiles[ord[ce - 1]].t_sum.back();
                         const double t_cur = valid_profiles[ord[ce]].t_sum.back();
-                        const double tol = 1e-9 * std::max({1.0, t_prev, t_cur});
+                        const double tol = dedup_time_tol(t_prev, t_cur, t_scale);
                         if (std::abs(t_cur - t_prev) > tol) {
                             break;
                         }
@@ -390,7 +413,7 @@ public:
                         const double ti = valid_profiles[i].t_sum.back();
                         const double tj = valid_profiles[j].t_sum.back();
                         const double diff = std::abs(ti - tj);
-                        const double tol = 1e-9 * std::max({1.0, ti, tj});
+                        const double tol = dedup_time_tol(ti, tj, t_scale);
                         if (diff <= tol && diff < best_diff) {
                             best_diff = diff;
                             best_i = i;
@@ -407,7 +430,7 @@ public:
                         const double ti = valid_profiles[i].t_sum.back();
                         const double tj = valid_profiles[j].t_sum.back();
                         const double diff = std::abs(ti - tj);
-                        const double tol = 1e-9 * std::max({1.0, ti, tj});
+                        const double tol = dedup_time_tol(ti, tj, t_scale);
                         if (diff <= tol && diff < best_diff) {
                             best_diff = diff;
                             best_i = i;
@@ -491,13 +514,15 @@ public:
             return true;
 
         } else if (valid_profile_counter == 2) {
-            if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[1].t_sum.back()) < 8 * std::numeric_limits<double>::epsilon()) {
+            const double t0 = valid_profiles[0].t_sum.back();
+            const double t1 = valid_profiles[1].t_sum.back();
+            if (std::abs(t0 - t1) <= 8 * std::numeric_limits<double>::epsilon() * std::max(t0, t1)) {
                 block.set_min_profile(valid_profiles[0]);
                 return true;
             }
 
             if constexpr (numerical_robust) {
-                const size_t idx_min = (valid_profiles[0].t_sum.back() < valid_profiles[1].t_sum.back()) ? 0 : 1;
+                const size_t idx_min = (t0 < t1) ? 0 : 1;
                 const size_t idx_else_1 = (idx_min + 1) % 2;
 
                 block.set_min_profile(valid_profiles[idx_min]);
@@ -507,17 +532,23 @@ public:
 
         // Only happens due to numerical issues
         } else if (valid_profile_counter == 4) {
+            std::sort(valid_profiles.begin(), valid_profiles.begin() + 4, [](const Profile& lhs, const Profile& rhs) {
+                return lhs.t_sum.back() < rhs.t_sum.back();
+            });
             // Find "identical" profiles using scale-aware relative tolerance
             const double t0 = valid_profiles[0].t_sum.back();
             const double t1 = valid_profiles[1].t_sum.back();
             const double t2 = valid_profiles[2].t_sum.back();
             const double t3 = valid_profiles[3].t_sum.back();
+            const double t_scale = t3;
             constexpr double eps = std::numeric_limits<double>::epsilon();
-            if (std::abs(t0 - t1) < 32 * eps * std::max({1.0, t0, t1}) && valid_profiles[0].direction != valid_profiles[1].direction) {
+            if (std::abs(t0 - t1) <= 32 * eps * t_scale && valid_profiles[0].direction != valid_profiles[1].direction) {
                 remove_profile<N>(valid_profiles, valid_profile_counter, 1);
-            } else if (std::abs(t2 - t3) < 256 * eps * std::max({1.0, t2, t3}) && valid_profiles[2].direction != valid_profiles[3].direction) {
+            } else if (std::abs(t1 - t2) <= 32 * eps * t_scale && valid_profiles[1].direction != valid_profiles[2].direction) {
+                remove_profile<N>(valid_profiles, valid_profile_counter, 2);
+            } else if (std::abs(t2 - t3) <= 256 * eps * t_scale && valid_profiles[2].direction != valid_profiles[3].direction) {
                 remove_profile<N>(valid_profiles, valid_profile_counter, 3);
-            } else if (std::abs(t0 - t3) < 256 * eps * std::max({1.0, t0, t3}) && valid_profiles[0].direction != valid_profiles[3].direction) {
+            } else if (std::abs(t0 - t3) <= 256 * eps * t_scale && valid_profiles[0].direction != valid_profiles[3].direction) {
                 remove_profile<N>(valid_profiles, valid_profile_counter, 3);
             } else {
                 return false;

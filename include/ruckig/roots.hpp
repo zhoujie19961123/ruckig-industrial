@@ -62,6 +62,72 @@ public:
 inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d) {
     PositiveSet<double, 3> roots;
 
+    const double aa = std::abs(a);
+    const double ba = std::abs(b);
+    const double ca = std::abs(c);
+    const double da = std::abs(d);
+    if (!(aa <= 1e4 && ba <= 1e4 && ca <= 1e4 && da <= 1e4 && (aa >= 1e-4 || ba >= 1e-4 || ca >= 1e-4 || da >= 1e-4))) {
+        if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) || !std::isfinite(d)) {
+            return roots;
+        }
+        const double max_c = std::max({aa, ba, ca, da});
+        if (max_c == 0.0) {
+            roots.insert(0.0);
+            return roots;
+        }
+        if (max_c < 1e-4 || max_c > 1e4) {
+            int ce {0};
+            std::frexp(max_c, &ce);
+            a = std::ldexp(a, -ce);
+            b = std::ldexp(b, -ce);
+            c = std::ldexp(c, -ce);
+            d = std::ldexp(d, -ce);
+        }
+    }
+
+    const double a1 = std::abs(a);
+    const double b1 = std::abs(b);
+    const double c1 = std::abs(c);
+    const double d1 = std::abs(d);
+    int x_exp {0};
+    if (a1 >= DBL_EPSILON) {
+        if (!(b1 <= 1e2 * a1 && c1 <= 1e4 * a1 && d1 <= 1e6 * a1 && (b1 >= 1e-2 * a1 || c1 >= 1e-4 * a1 || d1 >= 1e-6 * a1))) {
+            const double s = std::max({b1 / a1, std::sqrt(c1 / a1), std::cbrt(d1 / a1)});
+            if (s == 0.0) {
+                roots.insert(0.0);
+                return roots;
+            }
+            if (std::isfinite(s) && (s < 1e-2 || s > 1e2)) {
+                std::frexp(s, &x_exp);
+                x_exp = std::min(std::max(x_exp, -250), 250);
+                b = std::ldexp(b, -x_exp);
+                c = std::ldexp(c, -2 * x_exp);
+                d = std::ldexp(d, -3 * x_exp);
+            }
+        }
+    } else if (b1 >= DBL_EPSILON) {
+        if (!(c1 <= 1e2 * b1 && d1 <= 1e4 * b1 && (c1 >= 1e-2 * b1 || d1 >= 1e-4 * b1))) {
+            const double s = std::max(c1 / b1, std::sqrt(d1 / b1));
+            if (s == 0.0) {
+                roots.insert(0.0);
+                return roots;
+            }
+            if (std::isfinite(s) && (s < 1e-2 || s > 1e2)) {
+                std::frexp(s, &x_exp);
+                x_exp = std::min(std::max(x_exp, -250), 250);
+                c = std::ldexp(c, -x_exp);
+                d = std::ldexp(d, -2 * x_exp);
+            }
+        }
+    }
+
+    auto insert_root = [&](double u) {
+        const double x = (x_exp == 0) ? u : std::ldexp(u, x_exp);
+        if (std::isfinite(x)) {
+            roots.insert(x);
+        }
+    };
+
     if (std::abs(d) < DBL_EPSILON) {
         // First solution is x = 0
         roots.insert(0.0);
@@ -77,7 +143,7 @@ inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d
         if (std::abs(b) < DBL_EPSILON) {
             // Linear equation
             if (std::abs(c) > DBL_EPSILON) {
-                roots.insert(-d / c);
+                insert_root(-d / c);
             }
 
         } else {
@@ -87,8 +153,8 @@ inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d
             if (discriminant >= -disc_eps) {
                 const double inv2b = 1.0 / (2 * b);
                 const double y = std::sqrt(std::max(0.0, discriminant));
-                roots.insert((-c + y) * inv2b);
-                roots.insert((-c - y) * inv2b);
+                insert_root((-c + y) * inv2b);
+                insert_root((-c - y) * inv2b);
             }
         }
 
@@ -115,7 +181,7 @@ inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d
             const double vvv = -halfq - y;
             const double www = std::abs(uuu) > std::abs(vvv) ? uuu : vvv;
             const double w = std::cbrt(www);
-            roots.insert(w - p / (3 * w) - bover3a);
+            insert_root(w - p / (3 * w) - bover3a);
         } else if (yy < -yy_eps) {
             // Sqrt is negative: three real solutions
             const double x = -halfq;
@@ -127,16 +193,16 @@ inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d
             const double ux = std::cos(theta) * r;
             const double uyi = std::sin(theta) * r;
 
-            roots.insert(ux - bover3a);
-            roots.insert(ux * cos120 - uyi * sin120 - bover3a);
-            roots.insert(ux * cos120 + uyi * sin120 - bover3a);
+            insert_root(ux - bover3a);
+            insert_root(ux * cos120 - uyi * sin120 - bover3a);
+            insert_root(ux * cos120 + uyi * sin120 - bover3a);
         } else {
             // Sqrt is zero: two real solutions
             const double www = -halfq;
             const double w = 2 * std::cbrt(www);
 
-            roots.insert(w - bover3a);
-            roots.insert(w * cos120 - bover3a);
+            insert_root(w - bover3a);
+            insert_root(w * cos120 - bover3a);
         }
     }
     return roots;
@@ -188,8 +254,8 @@ inline int solve_resolvent(std::array<double, 3>& x, double a, double b, double 
     }
 }
 
-//! Calculate all roots of the monic quartic equation: x^4 + a*x^3 + b*x^2 + c*x + d = 0
-inline PositiveSet<double, 4> solve_quart_monic(double a, double b, double c, double d) {
+//! Calculate all roots of the monic quartic equation: x^4 + a*x^3 + b*x^2 + c*x + d = 0 (unit-scale core)
+inline PositiveSet<double, 4> solve_quart_monic_unit(double a, double b, double c, double d) {
     PositiveSet<double, 4> roots;
 
     if (std::abs(d) < DBL_EPSILON) {
@@ -313,6 +379,53 @@ inline PositiveSet<double, 4> solve_quart_monic(double a, double b, double c, do
         roots.insert(-p2 / 2);
     }
 
+    return roots;
+}
+
+//! Calculate all roots of the monic quartic equation: x^4 + a*x^3 + b*x^2 + c*x + d = 0
+inline PositiveSet<double, 4> solve_quart_monic(double a, double b, double c, double d) {
+    // Fast unit-scale check without sqrt/cbrt/frexp (NaN, Inf, zero all take the slow path)
+    const double aa = std::abs(a);
+    const double ba = std::abs(b);
+    const double ca = std::abs(c);
+    const double da = std::abs(d);
+    if (aa <= 1e2 && ba <= 1e4 && ca <= 1e6 && da <= 1e8 && (aa >= 1e-2 || ba >= 1e-4 || ca >= 1e-6 || da >= 1e-8)) {
+        return solve_quart_monic_unit(a, b, c, d);
+    }
+
+    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) || !std::isfinite(d)) {
+        return {};
+    }
+
+    const double s = std::max({aa, std::sqrt(ba), std::cbrt(ca), std::sqrt(std::sqrt(da))});
+    if (s == 0.0) {
+        PositiveSet<double, 4> roots;
+        roots.insert(0.0);
+        return roots;
+    }
+    if (!std::isfinite(s)) {
+        return {};
+    }
+
+    int k {0};
+    std::frexp(s, &k);
+    k = std::min(std::max(k, -200), 200);
+    const double as = std::ldexp(a, -k);
+    const double bs = std::ldexp(b, -2 * k);
+    const double cs = std::ldexp(c, -3 * k);
+    const double ds = std::ldexp(d, -4 * k);
+    if (!std::isfinite(as) || !std::isfinite(bs) || !std::isfinite(cs) || !std::isfinite(ds)) {
+        return {};
+    }
+
+    auto unit = solve_quart_monic_unit(as, bs, cs, ds);
+    PositiveSet<double, 4> roots;
+    for (const double u : unit) {
+        const double x = std::ldexp(u, k);
+        if (std::isfinite(x)) {
+            roots.insert(x);
+        }
+    }
     return roots;
 }
 

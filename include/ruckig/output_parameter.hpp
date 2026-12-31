@@ -47,7 +47,7 @@ public:
     bool was_calculation_interrupted {false};
 
     //! Computational duration of the last update call
-    double calculation_duration; // [µs]
+    double calculation_duration {0.0}; // [µs]
 
     template<size_t D = DOFs, typename std::enable_if<(D >= 1), int>::type = 0>
     OutputParameter(): degrees_of_freedom(DOFs) { }
@@ -89,10 +89,10 @@ public:
 
     std::string to_string() const {
         std::stringstream ss;
-        ss << "\nout.new_position = [" << join(new_position, true) << "]\n";
-        ss << "out.new_velocity = [" << join(new_velocity, true) << "]\n";
-        ss << "out.new_acceleration = [" << join(new_acceleration, true) << "]\n";
-        ss << "out.new_jerk = [" << join(new_jerk, true) << "]\n";
+        ss << "\nout.new_position = [" << join<DOFs>(new_position, true) << "]\n";
+        ss << "out.new_velocity = [" << join<DOFs>(new_velocity, true) << "]\n";
+        ss << "out.new_acceleration = [" << join<DOFs>(new_acceleration, true) << "]\n";
+        ss << "out.new_jerk = [" << join<DOFs>(new_jerk, true) << "]\n";
         ss << "out.time = [" << std::setprecision(16) << time << "]\n";
         ss << "out.calculation_duration = [" << std::setprecision(16) << calculation_duration << "]\n";
         return ss.str();

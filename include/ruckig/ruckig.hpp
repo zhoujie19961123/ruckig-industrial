@@ -30,6 +30,12 @@ class Ruckig {
     //! Flag that indicates if the current_input was properly initialized
     bool current_input_initialized {false};
 
+    //! Track uniform-step update counts to avoid long-horizon output.time accumulation drift
+    size_t time_step_count {0};
+    double tracked_delta_time {0.0};
+    double tracked_output_time {0.0};
+    bool time_tracking_active {false};
+
 public:
     //! Calculator for new trajectories
     Calculator<DOFs, CustomVector> calculator;
@@ -106,6 +112,10 @@ public:
     //! Reset the instance (e.g. to force a new calculation in the next update)
     void reset() {
         current_input_initialized = false;
+        time_step_count = 0;
+        tracked_delta_time = 0.0;
+        tracked_output_time = 0.0;
+        time_tracking_active = false;
     }
 
     //! Filter intermediate positions based on a threshold distance for each DoF
@@ -272,6 +282,7 @@ public:
         const auto start = std::chrono::steady_clock::now();
 
         output.new_calculation = false;
+        output.did_section_change = false;
 
         if constexpr (DOFs == 0) {
             if (degrees_of_freedom != input.degrees_of_freedom || degrees_of_freedom != output.degrees_of_freedom || degrees_of_freedom != output.trajectory.degrees_of_freedom) {
@@ -307,10 +318,28 @@ public:
             output.time = 0.0;
             output.new_section = 0;
             output.new_calculation = true;
+            time_step_count = 0;
+            tracked_delta_time = delta_time;
+            tracked_output_time = 0.0;
+            time_tracking_active = true;
+        }
+
+        if (!std::isfinite(output.time)) {
+            if constexpr (throw_error) {
+                throw RuckigError("output time parameter " + std::to_string(output.time) + " should be a finite number.");
+            }
+            return Result::ErrorInvalidInput;
         }
 
         const size_t old_section = output.new_section;
-        output.time += delta_time;
+        if (time_tracking_active && output.time == tracked_output_time && delta_time == tracked_delta_time) {
+            ++time_step_count;
+            output.time = static_cast<double>(time_step_count) * delta_time;
+            tracked_output_time = output.time;
+        } else {
+            time_tracking_active = false;
+            output.time += delta_time;
+        }
 
         const double dur = output.trajectory.get_duration();
         bool is_finished = false;

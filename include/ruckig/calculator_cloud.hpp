@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -235,9 +236,24 @@ public:
                 }
                 prev_cum = ct;
             }
+            if (!staged_traj.cumulative_times.empty()) {
+                const double dur_tol = 1e-6 * std::max(1.0, staged_traj.duration);
+                if (std::abs(staged_traj.cumulative_times.back() - staged_traj.duration) > dur_tol) {
+                    return Result::Error;
+                }
+            }
             for (size_t i = 0; i < n_sections; ++i) {
                 for (size_t dof = 0; dof < dofs; ++dof) {
-                    staged_traj.profiles[i][dof] = (*prof_it)[i][dof].template get<Profile>();
+                    const Profile prof = (*prof_it)[i][dof].template get<Profile>();
+                    double prev_t = 0.0;
+                    for (size_t k = 0; k < 7; ++k) {
+                        if (!std::isfinite(prof.t[k]) || prof.t[k] < 0.0
+                            || !std::isfinite(prof.t_sum[k]) || prof.t_sum[k] < prev_t) {
+                            return Result::Error;
+                        }
+                        prev_t = prof.t_sum[k];
+                    }
+                    staged_traj.profiles[i][dof] = prof;
                 }
             }
         } catch (const nlohmann::json::exception&) {

@@ -28,10 +28,35 @@ template<class T, size_t DOFs, size_t SIZE> using StandardSizeVector = typename 
 #endif
 
 
+namespace detail {
+template<typename T, typename = void>
+struct has_size : std::false_type {};
+
+template<typename T>
+struct has_size<T, std::void_t<decltype(std::declval<const T&>().size())>> : std::true_type {};
+} // namespace detail
+
+
 template<class Vector>
 inline std::string join(const Vector& array, bool high_precision = false) {
     std::ostringstream ss;
     for (size_t i = 0; i < array.size(); ++i) {
+        if (i) ss << ", ";
+        if (high_precision) ss << std::setprecision(16);
+        ss << array[i];
+    }
+    return ss.str();
+}
+
+
+template<size_t DOFs, class Vector>
+inline std::string join(const Vector& array, bool high_precision = false) {
+    size_t n {DOFs};
+    if constexpr (DOFs == 0 || detail::has_size<Vector>::value) {
+        n = static_cast<size_t>(array.size());
+    }
+    std::ostringstream ss;
+    for (size_t i = 0; i < n; ++i) {
         if (i) ss << ", ";
         if (high_precision) ss << std::setprecision(16);
         ss << array[i];

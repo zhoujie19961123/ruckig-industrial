@@ -43,9 +43,11 @@ mod ffi {
         fn input_get_max_position(input: &InputParameter) -> &CxxVector<f64>;
         unsafe fn input_set_min_position(input: Pin<&mut InputParameter>, data: *const f64, len: usize);
         fn input_get_min_position(input: &InputParameter) -> &CxxVector<f64>;
-        unsafe fn input_set_intermediate_positions(input: Pin<&mut InputParameter>, data: *const f64, dofs: usize, count: usize);
         fn input_clear_intermediate_positions(input: Pin<&mut InputParameter>);
-        unsafe fn input_get_intermediate_positions(input: &InputParameter, buf: *mut f64, capacity: usize) -> usize;
+        fn input_reserve_intermediate_positions(input: Pin<&mut InputParameter>, count: usize);
+        unsafe fn input_push_intermediate_position(input: Pin<&mut InputParameter>, data: *const f64, len: usize);
+        fn input_get_intermediate_positions_count(input: &InputParameter) -> usize;
+        fn input_get_intermediate_position(input: &InputParameter, index: usize) -> &CxxVector<f64>;
 
         // OutputParameter
         fn output_new_direct(dofs: usize) -> UniquePtr<OutputParameter>;
@@ -126,6 +128,15 @@ pub enum ControlInterface {
     Velocity = 1,
 }
 
+impl ControlInterface {
+    fn from_i32(v: i32) -> Self {
+        match v {
+            1 => ControlInterface::Velocity,
+            _ => ControlInterface::Position,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(i32)]
 pub enum Synchronization {
@@ -134,6 +145,22 @@ pub enum Synchronization {
     TimeIfNecessary = 1,
     Phase = 2,
     None = 3,
+}
+
+impl Synchronization {
+    fn from_i32(v: i32) -> Self {
+        match v {
+            1 => Synchronization::TimeIfNecessary,
+            2 => Synchronization::Phase,
+            3 => Synchronization::None,
+            _ => Synchronization::Time,
+        }
+    }
+}
+
+fn copy_cxx_vec(dst: &mut Vec<f64>, src: &cxx::CxxVector<f64>) {
+    dst.clear();
+    dst.extend_from_slice(src.as_slice());
 }
 
 #[repr(i32)]
@@ -208,29 +235,26 @@ impl InputParameter {
     }
 
     fn sync(&mut self) {
-        self.control_interface = unsafe { std::mem::transmute(ffi::input_get_control_interface(&self.inner)) };
-        self.synchronization   = unsafe { std::mem::transmute(ffi::input_get_synchronization(&self.inner)) };
+        self.control_interface = ControlInterface::from_i32(ffi::input_get_control_interface(&self.inner));
+        self.synchronization   = Synchronization::from_i32(ffi::input_get_synchronization(&self.inner));
 
-        self.current_position     = ffi::input_get_current_position(&self.inner).iter().cloned().collect();
-        self.current_velocity     = ffi::input_get_current_velocity(&self.inner).iter().cloned().collect();
-        self.current_acceleration = ffi::input_get_current_acceleration(&self.inner).iter().cloned().collect();
-        self.target_position      = ffi::input_get_target_position(&self.inner).iter().cloned().collect();
-        self.target_velocity      = ffi::input_get_target_velocity(&self.inner).iter().cloned().collect();
-        self.target_acceleration  = ffi::input_get_target_acceleration(&self.inner).iter().cloned().collect();
-        self.max_velocity         = ffi::input_get_max_velocity(&self.inner).iter().cloned().collect();
-        self.max_acceleration     = ffi::input_get_max_acceleration(&self.inner).iter().cloned().collect();
-        self.max_jerk             = ffi::input_get_max_jerk(&self.inner).iter().cloned().collect();
-        self.max_position         = ffi::input_get_max_position(&self.inner).iter().cloned().collect();
-        self.min_position         = ffi::input_get_min_position(&self.inner).iter().cloned().collect();
+        copy_cxx_vec(&mut self.current_position,     ffi::input_get_current_position(&self.inner));
+        copy_cxx_vec(&mut self.current_velocity,     ffi::input_get_current_velocity(&self.inner));
+        copy_cxx_vec(&mut self.current_acceleration, ffi::input_get_current_acceleration(&self.inner));
+        copy_cxx_vec(&mut self.target_position,      ffi::input_get_target_position(&self.inner));
+        copy_cxx_vec(&mut self.target_velocity,      ffi::input_get_target_velocity(&self.inner));
+        copy_cxx_vec(&mut self.target_acceleration,  ffi::input_get_target_acceleration(&self.inner));
+        copy_cxx_vec(&mut self.max_velocity,         ffi::input_get_max_velocity(&self.inner));
+        copy_cxx_vec(&mut self.max_acceleration,     ffi::input_get_max_acceleration(&self.inner));
+        copy_cxx_vec(&mut self.max_jerk,             ffi::input_get_max_jerk(&self.inner));
+        copy_cxx_vec(&mut self.max_position,         ffi::input_get_max_position(&self.inner));
+        copy_cxx_vec(&mut self.min_position,         ffi::input_get_min_position(&self.inner));
 
-        let cap = self.degrees_of_freedom * 256;
-        let mut flat = vec![0.0f64; cap];
-        let written = unsafe { ffi::input_get_intermediate_positions(&self.inner, flat.as_mut_ptr(), cap) };
-        self.intermediate_positions = if self.degrees_of_freedom > 0 && written > 0 {
-            flat[..written].chunks(self.degrees_of_freedom).map(|c| c.to_vec()).collect()
-        } else {
-            Vec::new()
-        };
+        let count = ffi::input_get_intermediate_positions_count(&self.inner);
+        self.intermediate_positions.resize_with(count, Vec::new);
+        for i in 0..count {
+            copy_cxx_vec(&mut self.intermediate_positions[i], ffi::input_get_intermediate_position(&self.inner, i));
+        }
     }
 
     fn apply(&mut self) {
@@ -251,12 +275,14 @@ impl InputParameter {
             ffi::input_set_min_position(self.inner.pin_mut(),         self.min_position.as_ptr(),         self.min_position.len());
         }
 
-        if self.intermediate_positions.is_empty() {
-            ffi::input_clear_intermediate_positions(self.inner.pin_mut());
-        } else {
-            let dofs = self.intermediate_positions[0].len();
-            let flat: Vec<f64> = self.intermediate_positions.iter().flat_map(|r| r.iter().cloned()).collect();
-            unsafe { ffi::input_set_intermediate_positions(self.inner.pin_mut(), flat.as_ptr(), dofs, self.intermediate_positions.len()); }
+        ffi::input_clear_intermediate_positions(self.inner.pin_mut());
+        if !self.intermediate_positions.is_empty() {
+            ffi::input_reserve_intermediate_positions(self.inner.pin_mut(), self.intermediate_positions.len());
+            for row in &self.intermediate_positions {
+                unsafe {
+                    ffi::input_push_intermediate_position(self.inner.pin_mut(), row.as_ptr(), row.len());
+                }
+            }
         }
     }
 }
@@ -308,9 +334,9 @@ impl OutputParameter {
     }
 
     fn sync(&mut self) {
-        self.new_position         = ffi::output_get_new_position(&self.inner).iter().cloned().collect();
-        self.new_velocity         = ffi::output_get_new_velocity(&self.inner).iter().cloned().collect();
-        self.new_acceleration     = ffi::output_get_new_acceleration(&self.inner).iter().cloned().collect();
+        copy_cxx_vec(&mut self.new_position,     ffi::output_get_new_position(&self.inner));
+        copy_cxx_vec(&mut self.new_velocity,     ffi::output_get_new_velocity(&self.inner));
+        copy_cxx_vec(&mut self.new_acceleration, ffi::output_get_new_acceleration(&self.inner));
         self.time                 = ffi::output_get_time(&self.inner);
         self.new_section          = ffi::output_get_new_section(&self.inner);
         self.new_calculation      = ffi::output_get_new_calculation(&self.inner);

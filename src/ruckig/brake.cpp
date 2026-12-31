@@ -61,8 +61,7 @@ void BrakeProfile::acceleration_brake(double v0, double a0, double vMax, double 
             const double t_to_v_min = -(v_1 - vMin)/a_1;
             const double t_to_v_max = -a_1/(2*jMax) - (v_1 - vMax)/a_1;
             const double t_span_v = (vMax - vMin) / a_1;
-            const double base_v = (t_span_v > 0.0) ? std::min(eps, 1e-6 * t_span_v) : 0.0;
-            const double dt1 = std::max(base_v, relative_eps(t_to_v_max, v_1 / a_1, vMax / a_1));
+            const double dt1 = bounded_overshoot_eps(t_to_v_max, v_1 / a_1, vMax / a_1, eps, t_span_v);
             t[1] = std::max(std::min(t_to_v_min, t_to_v_max - dt1), 0.0);
         } else {
             // Never hold a wrong-sign or zero a_1 with a t[1] computed from nominal aMax
@@ -101,10 +100,12 @@ void BrakeProfile::velocity_brake(double v0, double a0, double vMax, double vMin
             const double t_to_v_min_with_constant = a_1/(2*jMax) - (v_1 - vMin)/a_1;
 
             if (t_to_v_max_with_constant <= t_to_v_min_with_constant) {
-                const double dt_v = relative_eps(t_to_v_max_with_constant, v_1 / a_1, vMax / a_1);
+                const double t_span_v = t_to_v_min_with_constant - t_to_v_max_with_constant;
+                const double dt_v = std::min(relative_eps(t_to_v_max_with_constant, v_1 / a_1, vMax / a_1), 0.5 * std::max(0.0, t_span_v));
                 t[1] = std::max(std::min(t_to_v_max_with_constant + dt_v, t_to_v_min_with_constant), 0.0);
             } else {
-                const double dt_v = relative_eps(t_to_v_min_with_constant, v_1 / a_1, vMin / a_1);
+                const double t_span_v = (vMax - vMin) / (-a_1);
+                const double dt_v = std::min(relative_eps(t_to_v_min_with_constant, v_1 / a_1, vMin / a_1), 0.5 * std::max(0.0, t_span_v));
                 t[1] = std::max(t_to_v_min_with_constant - dt_v, 0.0);
             }
         } else {

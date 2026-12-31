@@ -372,14 +372,57 @@ private:
         return (std::isfinite(S) && S > 0.0) ? S : 1.0;
     }
 
-    //! Scale a kinematic limit safely while preserving zero and infinity
-    inline static bool scale_limit(double val, double factor, double& out) {
+    //! Exponent-safe S^{s_exp} * tau^{t_exp} scaling helper (exact ldexp path when S, tau are powers of 2)
+    struct ScaleFactors {
+        double mS, mT;
+        int eS, eT;
+        bool pow2;
+
+        ScaleFactors(double S, double tau) {
+            mS = std::frexp(S, &eS);
+            mT = std::frexp(tau, &eT);
+            pow2 = (mS == 0.5 && mT == 0.5);
+            if (pow2) {
+                --eS;
+                --eT;
+            }
+        }
+
+        double apply(double val, int s_exp, int t_exp) const {
+            if (val == 0.0) {
+                return 0.0;
+            }
+            const int exp_sum = s_exp * eS + t_exp * eT;
+            if (pow2) {
+                return std::ldexp(val, exp_sum);
+            }
+            const double ms = (s_exp == 0) ? 1.0 : ((s_exp > 0) ? mS : (1.0 / mS));
+            double mt {1.0};
+            if (t_exp > 0) {
+                for (int i = 0; i < t_exp; ++i) mt *= mT;
+            } else if (t_exp < 0) {
+                const double inv_mt = 1.0 / mT;
+                for (int i = 0; i < -t_exp; ++i) mt *= inv_mt;
+            }
+            return std::ldexp(val * ms * mt, exp_sum);
+        }
+    };
+
+    //! Scale a kinematic limit using exponent-safe scaling; caps finite overflow to a safe finite ceiling
+    //! so extreme subnormal/micro displacements never turn finite limits into +/-inf (avoiding spurious order drop).
+    inline static bool scale_limit_safe(double val, const ScaleFactors& sf, int s_exp, int t_exp, double& out) {
         if (std::isinf(val) || val == 0.0) {
             out = val;
             return true;
         }
-        out = val * factor;
-        return std::isfinite(out) && ((val > 0.0) ? (out > 0.0) : (out < 0.0));
+        constexpr double kMaxScaledLimit {1e30};
+        const double scaled = sf.apply(val, s_exp, t_exp);
+        if (!std::isfinite(scaled) || std::abs(scaled) > kMaxScaledLimit) {
+            out = (val > 0.0) ? kMaxScaledLimit : -kMaxScaledLimit;
+            return true;
+        }
+        out = scaled;
+        return (val > 0.0) ? (out > 0.0) : (out < 0.0);
     }
 
     //! Unscale a normalized profile back to original coordinates, re-integrate, and verify accuracy & limits
@@ -393,9 +436,7 @@ private:
         double tau,
         std::optional<double> expected_tf
     ) const {
-        const double inv_tau = 1.0 / tau;
-        const double inv_tau2 = inv_tau * inv_tau;
-        const double inv_tau3 = inv_tau2 * inv_tau;
+        const ScaleFactors sf(S, tau);
 
         p_out.set_boundary(p_base);
         p_out.control_signs = p_sc.control_signs;
@@ -443,9 +484,8 @@ private:
                 const double p_zero_motion_floor = (t_sum > 0.0 && std::abs(pd_orig) <= p_coord_floor) ? (1e-12 * v_lim_mag * t_sum) : 0.0;
 
                 if (!std::isinf(jMax)) {
-                    const double j_scale = S * inv_tau3;
                     for (size_t i = 0; i < 7; ++i) {
-                        const double ji = p_sc.j[i] * j_scale;
+                        const double ji = sf.apply(p_sc.j[i], 1, -3);
                         if (!std::isfinite(ji) || std::abs(ji) > jMax + j_tol_lim) {
                             return false;
                         }
@@ -507,10 +547,9 @@ private:
                         && std::abs(p_out.v.back() - p_base.vf) <= v_tol_end
                         && std::abs(p_out.a.back() - p_base.af) <= a_tol_end;
                 } else if (!std::isinf(aMax)) {
-                    const double a_scale = S * inv_tau2;
                     p_out.j = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
                     for (size_t i = 0; i < 7; ++i) {
-                        const double ai = p_sc.a[i] * a_scale;
+                        const double ai = sf.apply(p_sc.a[i], 1, -2);
                         if (!std::isfinite(ai) || ai > aMax + a_tol_lim || ai < aMin - a_tol_lim) {
                             return false;
                         }
@@ -537,11 +576,10 @@ private:
                     return std::abs(dp - pd_orig) <= p_tol_end
                         && std::abs(p_out.v.back() - p_base.vf) <= v_tol_end;
                 } else {
-                    const double v_scale = S * inv_tau;
                     p_out.j = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
                     p_out.a = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, p_base.af};
                     for (size_t i = 0; i < 7; ++i) {
-                        const double vi = p_sc.v[i] * v_scale;
+                        const double vi = sf.apply(p_sc.v[i], 1, -1);
                         if (!std::isfinite(vi) || vi > vMax + v_tol_lim || vi < vMin - v_tol_lim) {
                             return false;
                         }
@@ -568,9 +606,8 @@ private:
                 const double v_coord_floor = 16.0 * eps * std::max(std::abs(p_base.v[0]), std::abs(p_base.vf));
                 const double v_zero_motion_floor = (t_sum > 0.0 && vd_orig <= v_coord_floor) ? (1e-12 * a_lim_mag * t_sum) : 0.0;
                 if (!std::isinf(jMax)) {
-                    const double j_scale = S * inv_tau3;
                     for (size_t i = 0; i < 7; ++i) {
-                        const double ji = p_sc.j[i] * j_scale;
+                        const double ji = sf.apply(p_sc.j[i], 1, -3);
                         if (!std::isfinite(ji) || std::abs(ji) > jMax + j_tol_lim) {
                             return false;
                         }
@@ -600,10 +637,9 @@ private:
                     return std::abs(p_out.v.back() - p_base.vf) <= v_tol_end
                         && std::abs(p_out.a.back() - p_base.af) <= a_tol_end;
                 } else {
-                    const double a_scale = S * inv_tau2;
                     p_out.j = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
                     for (size_t i = 0; i < 7; ++i) {
-                        const double ai = p_sc.a[i] * a_scale;
+                        const double ai = sf.apply(p_sc.a[i], 1, -2);
                         if (!std::isfinite(ai) || ai > aMax + a_tol_lim || ai < aMin - a_tol_lim) {
                             return false;
                         }
@@ -718,15 +754,12 @@ private:
             return false;
         }
 
-        const double inv_S = 1.0 / S;
-        const double f_v = tau * inv_S;
-        const double f_a = tau * f_v;
-        const double f_j = tau * f_a;
+        const ScaleFactors sf(S, tau);
 
         double aMax_sc, aMin_sc, jMax_sc;
-        if (!scale_limit(inp.max_acceleration[dof], f_a, aMax_sc)
-            || !scale_limit(inp_min_acceleration[dof], f_a, aMin_sc)
-            || !scale_limit(inp.max_jerk[dof], f_j, jMax_sc)) {
+        if (!scale_limit_safe(inp.max_acceleration[dof], sf, -1, 2, aMax_sc)
+            || !scale_limit_safe(inp_min_acceleration[dof], sf, -1, 2, aMin_sc)
+            || !scale_limit_safe(inp.max_jerk[dof], sf, -1, 3, jMax_sc)) {
             return false;
         }
 
@@ -737,24 +770,24 @@ private:
             p_sc_in.brake.duration = 0.0;
             p_sc_in.accel.duration = 0.0;
             if (ci == ControlInterface::Position) {
-                if (!scale_limit(inp.max_velocity[dof], f_v, vMax_sc)
-                    || !scale_limit(inp_min_velocity[dof], f_v, vMin_sc)) {
+                if (!scale_limit_safe(inp.max_velocity[dof], sf, -1, 1, vMax_sc)
+                    || !scale_limit_safe(inp_min_velocity[dof], sf, -1, 1, vMin_sc)) {
                     return false;
                 }
-                const double pd_sc = (p_in.pf - p_in.p[0]) * inv_S;
-                const double v0_sc = p_in.v[0] * f_v;
-                const double a0_sc = p_in.a[0] * f_a;
-                const double vf_sc = p_in.vf * f_v;
-                const double af_sc = p_in.af * f_a;
+                const double pd_sc = sf.apply(p_in.pf - p_in.p[0], -1, 0);
+                const double v0_sc = sf.apply(p_in.v[0], -1, 1);
+                const double a0_sc = sf.apply(p_in.a[0], -1, 2);
+                const double vf_sc = sf.apply(p_in.vf, -1, 1);
+                const double af_sc = sf.apply(p_in.af, -1, 2);
                 if (!std::isfinite(pd_sc) || !std::isfinite(v0_sc) || !std::isfinite(a0_sc) || !std::isfinite(vf_sc) || !std::isfinite(af_sc)) {
                     return false;
                 }
                 p_sc_in.set_boundary(0.0, v0_sc, a0_sc, pd_sc, vf_sc, af_sc);
             } else {
-                const double v0_sc = p_in.v[0] * f_v;
-                const double a0_sc = p_in.a[0] * f_a;
-                const double vf_sc = p_in.vf * f_v;
-                const double af_sc = p_in.af * f_a;
+                const double v0_sc = sf.apply(p_in.v[0], -1, 1);
+                const double a0_sc = sf.apply(p_in.a[0], -1, 2);
+                const double vf_sc = sf.apply(p_in.vf, -1, 1);
+                const double af_sc = sf.apply(p_in.af, -1, 2);
                 if (!std::isfinite(v0_sc) || !std::isfinite(a0_sc) || !std::isfinite(vf_sc) || !std::isfinite(af_sc)) {
                     return false;
                 }
@@ -771,10 +804,14 @@ private:
     }
 
     //! Build deduplicated (S, tau) fallback candidates for Step 1
-    size_t build_step1_candidates(size_t dof, const InputParameter<DOFs, CustomVector>& inp, const Profile& p_in, std::array<std::pair<double, double>, 12>& out) const {
-        const double A = std::max(std::abs(inp.max_acceleration[dof]), std::abs(inp_min_acceleration[dof]));
+    size_t build_step1_candidates(size_t dof, const InputParameter<DOFs, CustomVector>& inp, const Profile& p_in, std::array<std::pair<double, double>, 14>& out) const {
+        const double a_max_abs = std::abs(inp.max_acceleration[dof]);
+        const double a_min_abs = std::abs(inp_min_acceleration[dof]);
+        const double A = std::max(a_max_abs, a_min_abs);
+        const double A_slow = std::min(a_max_abs, a_min_abs);
         const double J = std::abs(inp.max_jerk[dof]);
         const double A_fin = std::isfinite(A) ? A : 0.0;
+        const double A_slow_fin = std::isfinite(A_slow) ? A_slow : 0.0;
         const double J_fin = std::isfinite(J) ? J : 0.0;
         const bool is_pos = (inp_per_dof_control_interface[dof] == ControlInterface::Position);
 
@@ -834,6 +871,12 @@ private:
             push_unique(S_for(std::max({state_S(tau_vj), V_fin * tau_vj, A_fin * tau_vj * tau_vj}), tau_vj), tau_vj);
             push_unique(S_for(std::max({state_S(tau_aj), A_fin * tau_aj * tau_aj}), tau_aj), tau_aj);
             push_unique(S_for(std::max(A_fin, J_fin), 1.0), 1.0);
+            if (A_slow_fin > 0.0 && A_slow_fin < 0.1 * A_fin) {
+                const double tau_va_slow = (V_fin > 0.0) ? pow2_near(V_fin / A_slow_fin) : 1.0;
+                const double tau_pa_slow = (dist > 0.0) ? pow2_near(std::sqrt(dist / A_slow_fin)) : 1.0;
+                push_unique(S_for(state_S(tau_va_slow), tau_va_slow), tau_va_slow);
+                push_unique(S_for(state_S(tau_pa_slow), tau_pa_slow), tau_pa_slow);
+            }
         } else {
             const double vd = std::abs(p_in.vf - p_in.v[0]);
             auto vel_S = [&](double tau) {
@@ -853,6 +896,10 @@ private:
             push_unique(1.0, tau_va);
             push_unique(1.0, tau_vj);
             push_unique(1.0, tau_aj);
+            if (A_slow_fin > 0.0 && A_slow_fin < 0.1 * A_fin && vd > 0.0) {
+                const double tau_va_slow = pow2_near(vd / A_slow_fin);
+                push_unique(vel_S(tau_va_slow), tau_va_slow);
+            }
         }
         return count;
     }
@@ -872,7 +919,7 @@ private:
             return false;
         }
 
-        std::array<std::pair<double, double>, 12> candidates;
+        std::array<std::pair<double, double>, 14> candidates;
         const size_t n = build_step1_candidates(dof, inp, p_in, candidates);
         for (size_t i = 0; i < n; ++i) {
             if (run_step1_with_scale(dof, inp, p_in, block, candidates[i].first, candidates[i].second)) {
@@ -893,7 +940,7 @@ private:
         bool discrete
     ) const {
         const double t_prof = std::max(0.0, t_target - p_base.brake.duration - p_base.accel.duration);
-        std::array<std::pair<double, double>, 12> candidates;
+        std::array<std::pair<double, double>, 14> candidates;
         const size_t n = build_step1_candidates(dof, inp, p_base, candidates);
 
         const double tau_target = (t_prof > 0.0) ? pow2_near(t_prof) : 1.0;
@@ -968,19 +1015,16 @@ private:
             return false;
         }
 
-        const double inv_S = 1.0 / S;
-        const double t_profile_sc = t_profile / tau;
+        const ScaleFactors sf(S, tau);
+        const double t_profile_sc = sf.apply(t_profile, 0, -1);
         if (!std::isfinite(t_profile_sc) || t_profile_sc < 0.0) {
             return false;
         }
-        const double f_v = tau * inv_S;
-        const double f_a = tau * f_v;
-        const double f_j = tau * f_a;
 
         double aMax_sc, aMin_sc, jMax_sc;
-        if (!scale_limit(lim.aMax, f_a, aMax_sc)
-            || !scale_limit(lim.aMin, f_a, aMin_sc)
-            || !scale_limit(lim.jMax, f_j, jMax_sc)) {
+        if (!scale_limit_safe(lim.aMax, sf, -1, 2, aMax_sc)
+            || !scale_limit_safe(lim.aMin, sf, -1, 2, aMin_sc)
+            || !scale_limit_safe(lim.jMax, sf, -1, 3, jMax_sc)) {
             return false;
         }
 
@@ -990,15 +1034,15 @@ private:
         switch (ci) {
             case ControlInterface::Position: {
                 double vMax_sc, vMin_sc;
-                if (!scale_limit(lim.vMax, f_v, vMax_sc)
-                    || !scale_limit(lim.vMin, f_v, vMin_sc)) {
+                if (!scale_limit_safe(lim.vMax, sf, -1, 1, vMax_sc)
+                    || !scale_limit_safe(lim.vMin, sf, -1, 1, vMin_sc)) {
                     return false;
                 }
-                const double pd_sc = (p_base.pf - p_base.p[0]) * inv_S;
-                const double v0_sc = p_base.v[0] * f_v;
-                const double a0_sc = p_base.a[0] * f_a;
-                const double vf_sc = p_base.vf * f_v;
-                const double af_sc = p_base.af * f_a;
+                const double pd_sc = sf.apply(p_base.pf - p_base.p[0], -1, 0);
+                const double v0_sc = sf.apply(p_base.v[0], -1, 1);
+                const double a0_sc = sf.apply(p_base.a[0], -1, 2);
+                const double vf_sc = sf.apply(p_base.vf, -1, 1);
+                const double af_sc = sf.apply(p_base.af, -1, 2);
                 if (!std::isfinite(pd_sc) || !std::isfinite(v0_sc) || !std::isfinite(a0_sc) || !std::isfinite(vf_sc) || !std::isfinite(af_sc)) {
                     return false;
                 }
@@ -1015,10 +1059,10 @@ private:
                 }
             } break;
             case ControlInterface::Velocity: {
-                const double v0_sc = p_base.v[0] * f_v;
-                const double a0_sc = p_base.a[0] * f_a;
-                const double vf_sc = p_base.vf * f_v;
-                const double af_sc = p_base.af * f_a;
+                const double v0_sc = sf.apply(p_base.v[0], -1, 1);
+                const double a0_sc = sf.apply(p_base.a[0], -1, 2);
+                const double vf_sc = sf.apply(p_base.vf, -1, 1);
+                const double af_sc = sf.apply(p_base.af, -1, 2);
                 if (!std::isfinite(v0_sc) || !std::isfinite(a0_sc) || !std::isfinite(vf_sc) || !std::isfinite(af_sc)) {
                     return false;
                 }
@@ -1414,37 +1458,33 @@ private:
             return run_check(p, t_profile, phase_control_up, phase_control_down, inp.max_velocity[dof], inp_min_velocity[dof], inp.max_acceleration[dof], inp_min_acceleration[dof], inp.max_jerk[dof]);
         }
 
-        const double inv_S = 1.0 / S;
-        const double inv_tau = 1.0 / tau;
-        const double f_v = tau * inv_S;
-        const double f_a = tau * f_v;
-        const double f_j = tau * f_a;
+        const ScaleFactors sf(S, tau);
 
         Profile p_sc;
         for (size_t i = 0; i < 7; ++i) {
-            p_sc.t[i] = p.t[i] * inv_tau;
+            p_sc.t[i] = sf.apply(p.t[i], 0, -1);
         }
         p_sc.control_signs = p.control_signs;
         if (ci == ControlInterface::Position) {
-            p_sc.set_boundary(0.0, p.v[0] * f_v, p.a[0] * f_a, (p.pf - p.p[0]) * inv_S, p.vf * f_v, p.af * f_a);
+            p_sc.set_boundary(0.0, sf.apply(p.v[0], -1, 1), sf.apply(p.a[0], -1, 2), sf.apply(p.pf - p.p[0], -1, 0), sf.apply(p.vf, -1, 1), sf.apply(p.af, -1, 2));
         } else {
-            p_sc.set_boundary_for_velocity(0.0, p.v[0] * f_v, p.a[0] * f_a, p.vf * f_v, p.af * f_a);
+            p_sc.set_boundary_for_velocity(0.0, sf.apply(p.v[0], -1, 1), sf.apply(p.a[0], -1, 2), sf.apply(p.vf, -1, 1), sf.apply(p.af, -1, 2));
         }
         double vMax_sc = inp.max_velocity[dof];
         double vMin_sc = inp_min_velocity[dof];
         if (ci == ControlInterface::Position) {
-            if (!scale_limit(inp.max_velocity[dof], f_v, vMax_sc) || !scale_limit(inp_min_velocity[dof], f_v, vMin_sc)) {
+            if (!scale_limit_safe(inp.max_velocity[dof], sf, -1, 1, vMax_sc) || !scale_limit_safe(inp_min_velocity[dof], sf, -1, 1, vMin_sc)) {
                 return false;
             }
         }
         double aMax_sc, aMin_sc, jMax_sc;
-        if (!scale_limit(inp.max_acceleration[dof], f_a, aMax_sc)
-            || !scale_limit(inp_min_acceleration[dof], f_a, aMin_sc)
-            || !scale_limit(inp.max_jerk[dof], f_j, jMax_sc)) {
+        if (!scale_limit_safe(inp.max_acceleration[dof], sf, -1, 2, aMax_sc)
+            || !scale_limit_safe(inp_min_acceleration[dof], sf, -1, 2, aMin_sc)
+            || !scale_limit_safe(inp.max_jerk[dof], sf, -1, 3, jMax_sc)) {
             return false;
         }
-        const double f_ctrl = !std::isinf(inp.max_jerk[dof]) ? f_j : (!std::isinf(inp.max_acceleration[dof]) ? f_a : f_v);
-        if (!run_check(p_sc, t_profile * inv_tau, phase_control_up * f_ctrl, phase_control_down * f_ctrl, vMax_sc, vMin_sc, aMax_sc, aMin_sc, jMax_sc)) {
+        const int t_exp_ctrl = !std::isinf(inp.max_jerk[dof]) ? 3 : (!std::isinf(inp.max_acceleration[dof]) ? 2 : 1);
+        if (!run_check(p_sc, sf.apply(t_profile, 0, -1), sf.apply(phase_control_up, -1, t_exp_ctrl), sf.apply(phase_control_down, -1, t_exp_ctrl), vMax_sc, vMin_sc, aMax_sc, aMin_sc, jMax_sc)) {
             return false;
         }
         Profile cand;
@@ -1802,6 +1842,9 @@ private:
     }
 
     bool synchronize(std::optional<double> t_min, double& t_sync, std::optional<size_t>& limiting_dof, StandardVector<Profile, DOFs>& profiles, bool discrete_duration, double delta_time, const Vector<bool>& enabled) {
+        if (degrees_of_freedom == 0) {
+            return false;
+        }
         // Check for (degrees_of_freedom == 1 && !t_min && !discrete_duration) is now outside
 
         // Possible t_syncs are the start times of the intervals and optional t_min
@@ -2287,6 +2330,9 @@ public:
             }
         }
 
+        if constexpr (throw_error) {
+            throw RuckigError("error in step 2 resync loop exhausted for input: " + inp.to_string());
+        }
         return Result::ErrorSynchronizationCalculation;
     }
 

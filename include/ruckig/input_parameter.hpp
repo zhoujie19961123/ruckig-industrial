@@ -619,8 +619,8 @@ public:
             && vec_eq_enabled(max_velocity, rhs.max_velocity, true)
             && vec_eq_enabled(max_acceleration, rhs.max_acceleration, false)
             && vec_eq_enabled(max_jerk, rhs.max_jerk, false)
-            && vec_eq_enabled(max_position, rhs.max_position, false)
-            && vec_eq_enabled(min_position, rhs.min_position, false)
+            && vec_eq_enabled(max_position, rhs.max_position, true)
+            && vec_eq_enabled(min_position, rhs.min_position, true)
             && opt_vec_eq_enabled(min_velocity, rhs.min_velocity, true)
             && opt_vec_eq_enabled(min_acceleration, rhs.min_acceleration, false)
         );
@@ -641,22 +641,22 @@ public:
             ss << "inp.duration_discretization = DurationDiscretization.Discrete\n";
         }
 
-        ss << "inp.current_position = [" << join(current_position, true) << "]\n";
-        ss << "inp.current_velocity = [" << join(current_velocity, true) << "]\n";
-        ss << "inp.current_acceleration = [" << join(current_acceleration, true) << "]\n";
-        ss << "inp.target_position = [" << join(target_position, true) << "]\n";
-        ss << "inp.target_velocity = [" << join(target_velocity, true) << "]\n";
-        ss << "inp.target_acceleration = [" << join(target_acceleration, true) << "]\n";
-        ss << "inp.max_velocity = [" << join(max_velocity, true) << "]\n";
-        ss << "inp.max_acceleration = [" << join(max_acceleration, true) << "]\n";
-        ss << "inp.max_jerk = [" << join(max_jerk, true) << "]\n";
-        ss << "inp.max_position = [" << join(max_position, true) << "]\n";
-        ss << "inp.min_position = [" << join(min_position, true) << "]\n";
+        ss << "inp.current_position = [" << join<DOFs>(current_position, true) << "]\n";
+        ss << "inp.current_velocity = [" << join<DOFs>(current_velocity, true) << "]\n";
+        ss << "inp.current_acceleration = [" << join<DOFs>(current_acceleration, true) << "]\n";
+        ss << "inp.target_position = [" << join<DOFs>(target_position, true) << "]\n";
+        ss << "inp.target_velocity = [" << join<DOFs>(target_velocity, true) << "]\n";
+        ss << "inp.target_acceleration = [" << join<DOFs>(target_acceleration, true) << "]\n";
+        ss << "inp.max_velocity = [" << join<DOFs>(max_velocity, true) << "]\n";
+        ss << "inp.max_acceleration = [" << join<DOFs>(max_acceleration, true) << "]\n";
+        ss << "inp.max_jerk = [" << join<DOFs>(max_jerk, true) << "]\n";
+        ss << "inp.max_position = [" << join<DOFs>(max_position, true) << "]\n";
+        ss << "inp.min_position = [" << join<DOFs>(min_position, true) << "]\n";
         if (min_velocity) {
-            ss << "inp.min_velocity = [" << join(min_velocity.value(), true) << "]\n";
+            ss << "inp.min_velocity = [" << join<DOFs>(min_velocity.value(), true) << "]\n";
         }
         if (min_acceleration) {
-            ss << "inp.min_acceleration = [" << join(min_acceleration.value(), true) << "]\n";
+            ss << "inp.min_acceleration = [" << join<DOFs>(min_acceleration.value(), true) << "]\n";
         }
         if (minimum_duration) {
             ss << "inp.minimum_duration = " << minimum_duration.value() << "\n";
@@ -665,7 +665,7 @@ public:
         if (!intermediate_positions.empty()) {
             ss << "inp.intermediate_positions = [\n";
             for (auto p: intermediate_positions) {
-                ss << "    [" << join(p, true) << "],\n";
+                ss << "    [" << join<DOFs>(p, true) << "],\n";
             }
             ss << "]\n";
         }

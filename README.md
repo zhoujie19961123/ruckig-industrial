@@ -1,23 +1,25 @@
 # ruckig-industrial
 
-面向工业机械臂（1–14 DoF）的实时加加速度受限（Jerk-limited）多轴时间同步轨迹规划库，基于 C++17/C++20 实现，热路径零堆分配。
+面向工业与通用机器人（`1–64 DoF`，含 `DynamicDOFs(0)` 零轴安全边界）与 `10 Hz–10 kHz` 全频段控制的实时加加速度受限（Jerk-limited）多轴时间同步轨迹规划库，基于 C++17/C++20 实现，热路径零堆分配。
 
 仓库地址：`https://github.com/zhoujie19961123/ruckig-industrial`
 
 ## 核心特性
 
 - **多轴严格时间同步**：支持 `Time`、`Phase`、`TimeIfNecessary`、`None` 多种同步策略与 `Continuous` / `Discrete` 时长离散化。
-- **实时与安全设计**：求解与采样热路径零动态内存分配；事务暂存（`work_profiles` / `commit_trajectory` 与 Cloud `staged_traj`），计算失败时绝不污染已生效轨迹或重置 `output.time`。
-- **多自由度与容器兼容**：支持固定维 `Ruckig<DOFs>` 与动态维 `Ruckig<DynamicDOFs>`；通过纯 C++17 SFINAE 兼容无 `.size()` 的自定义固定向量类型及 `Eigen` 向量。
-- **工业级数值鲁棒性**：
-  - 按自由度自动进行 2 的幂次空间/时间 `(S, tau)` 归一化与特征时间尺度预缩放，覆盖微米/千米极端量纲、大偏置坐标（`p0 = 1e6+`）及静止饱和轴亚 epsilon 残余速度/加速度噪声；
+- **实时与安全设计**：求解与采样热路径零动态内存分配；事务暂存（`work_profiles` / `commit_trajectory` 与 Cloud `staged_traj`），计算失败时绝不污染已生效轨迹或重置 `output.time`（且错误返回时清零 `output.did_section_change`）。
+- **多自由度与容器兼容**：支持固定维 `Ruckig<DOFs>` 与动态维 `Ruckig<DynamicDOFs>`（含 `DynamicDOFs(0)` 零轴安全边界）；通过纯 C++17 SFINAE（含 `detail::has_size` 与 `join<DOFs>`）兼容无 `.size()` 的自定义固定向量类型（包括 `to_string()` 与 `RuckigThrow`）及 `Eigen` 向量。
+- **工业级数值鲁棒性与语言封装加固**：
+  - 按自由度自动进行 2 的幂次空间/时间 `(S, tau)` 归一化与特征时间尺度预缩放（`ScaleFactors` 指数差缩放与 `scale_limit_safe` 有限封顶，覆盖次正规微位移 `1e-308`、微米/千米极端量纲、大偏置坐标及静止饱和轴残余噪声）；
   - 对 `VelocityThirdOrderStep2` / `PositionSecondOrderStep2` 的大时长 `tf` 分支实施分子有理化，消除灾难性相消；
-  - 修复 `solve_quart_monic` / `solve_cubic` 尺度无关容差与 `PositionThirdOrderStep1` 反对称近重根漏解；
-  - 统一 `Block::deduplicate_even_profiles` 零分配去重，覆盖 `count = 3/4/5/6/7/8` 接缝重复、双接触缝隙与奇校验失败关闭，修复 `Block::get_profile` 排序；
-  - 修复 `Phase` 同步非均匀限值共线有效限值收紧时的初段速度包络复检与零控制段提取，确保无超速且保持轴排列不变性；
-  - 全面消除 `profile.hpp` 在限值 `>= 16384` 时的 IEEE-754 精度吞没问题、非对称零限值上下界倒置及 3 阶零速度限值有限上界阻塞；
-  - 修复 `Trajectory::state_to_integrate_from` 长期保持阶段（`af == 0`）的残余加速度二次漂移，以及 `Profile::get_first_state_at_position` 无量纲分段单调求根与 `check_position_extremum` Citardauq 稳定公式；
-  - 通过 `-fsanitize=address,undefined,float-divide-by-zero -fno-sanitize-recover=all` 门禁检查，清理 Step 1/Step 2 除零与次正规下溢风险。
+  - `solve_quart_monic` / `solve_cubic` 升级尺度无关求根（纯 `abs` 常规 O(1) 快路径 + `frexp/ldexp` 非 O(1) 缩放），避免小尺度根丢失与 `d=1e-24` 噪声假根；
+  - 修复 `PositionThirdOrderStep1` 的 `ACC0/ACC1` 边界恢复（补齐 `t_max_acc1`、`t=0`/`t_max_acc0`）及 `-mfma` 下 `has_dup_time_dir` 方向判重；
+  - 统一 `Block::deduplicate_even_profiles` 零分配去重与基于组内特征时间尺度的 `dedup_time_tol`/`profile_time_scale`（移除硬编码 `1.0` 下限），修复 `calculate_block(2)/(4)` 容差与排序，保留 pair-cancel 与 `3+1` 奇校验失败关闭契约；
+  - 修复 `BrakeProfile::acceleration_brake` 中 `dt1` 与 `velocity_brake` 中 `dt_v` 越界保护、`synchronize()` 零轴防御、`Ruckig::update()` 定步长 `time_step_count * delta_time` 零漂移计数（消除 `8/10 kHz` 长程累加漂移）及外部改写 `output.time` 非有限值守卫；
+  - 修复 `Phase` 同步共线有效限值收紧与轴排列不变性、`profile.hpp` 大限值精度吞没、`Trajectory::state_to_integrate_from` 长期保持阶段漂移、`Profile::get_first_state_at_position` 分段单调求根及 `calculator_cloud.hpp` `t_sum`/`cumulative_times.back()` 校验；
+  - 修复 `src/wrapper/rust.hpp` & `rust.rs` 安全逐行路点接口（根治锯齿行越界读与 256 路点静默截断）、`WITH_CLOUD_CLIENT=OFF` 编译兼容、`ControlInterface`/`Synchronization` 安全 `match` 及 `copy_cxx_vec` 容量复用；
+  - 补齐 `src/wrapper/python.cpp` 的 `Result` 枚举（`ErrorTrajectoryDuration`、`ErrorZeroLimits`）、`Profile::t_sum` 并将 `filter_intermediate_positions` 移出 `WITH_CLOUD_CLIENT` 条件编译；
+  - 通过 `g++ 11` / `clang++ 14`、`TSan` 与 `-fsanitize=address,undefined,float-divide-by-zero -fno-sanitize-recover=all` 门禁验证。
 
 ## 构建与测试
 
@@ -41,6 +43,24 @@ ctest --test-dir build_offline --output-on-failure
 g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-sanitize-recover=all ...
 ```
 
+## 多轴扩展性与实时性参考
+
+以下对象体积与栈峰值测于 `g++ 11 -O2 -fstack-usage`（`WITH_CLOUD_CLIENT=OFF`），单核延迟测于 Linux `taskset -c 0`（`Discrete + Time`，`DynamicDOFs` `p50 / p99`，对照 `8 kHz = 125 µs` 实时预算）：
+
+| DOFs | `sizeof(Ruckig<N>)` | 栈上构造峰值 (`OFF`, 基线) | `Dyn p50 / p99` (`-mfma`, µs) | `Dyn p50 / p99` (`-mno-fma`, µs) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3,032 B | 4,224 B | 0.23 / 1.39 | 0.24 / 1.58 |
+| 6 | 15,912 B | 20,752 B | 2.18 / 4.50 | 2.44 / 5.11 |
+| 7 | 18,488 B | 24,048 B | 2.60 / 5.22 | 2.90 / 5.76 |
+| 14 | 36,528 B | 47,216 B | 5.42 / 9.06 | 7.37 / 11.91 |
+| 23 | 59,720 B | 76,944 B | 9.05 / 13.94 | 12.34 / 18.41 |
+| 29 | 75,184 B | 96,800 B | 11.47 / 17.41 | 15.92 / 22.89 |
+| 32 | 82,912 B | 106,720 B | 12.31 / 17.64 | 17.68 / 24.74 |
+| 64 | 165,376 B | 212,512 B | — | — |
+
+- 注：`DynamicDOFs(64)` 构造栈峰值仅 `2,192 B`（构造期恒为 `44` 次堆分配，约 `3,840 B × N + 32 B`）；`0..64 DoF` 固定维与动态维热路径均严格 **0 堆分配**，`32 DoF` 在 `8 kHz (125 µs)` 预算下仍有 `~5×–7×` 裕度。
+- `WITH_CLOUD_CLIENT=ON` 时 `Ruckig<N>` 体积均增加 `24 B`，`Output<64>` / `Trajectory<64>` 因 `profiles` 转堆分配分别降至 `2,672 B` / `584 B`。
+
 ## 实测验证效果
 
 以下图表均由本仓库 C++ 库 (`libruckig.so`) 在 4 份天机 Marvin M6 双臂 14 轴真实 IK 数据（200 Hz / 106.89 s / 21,378 帧）上直接实测导出：
@@ -59,21 +79,31 @@ g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-san
 
 ## 实测验证指标
 
-- **单元测试**：`test-target`（含 262,144 条随机轨迹及全部 P0/P1/P2 回归套件）
-  - Release / `WITH_CLOUD_CLIENT=ON` & `OFF`：`22/22` 用例全通过（`ctest` ~`0.93s`）
-  - GCC 11.4 `ASan + UBSan + float-divide-by-zero (-fno-sanitize-recover=all)`：`22/22` 用例、`1,443,790/1,443,790` 断言通过
-  - Clang 14 `-O2 -Wall -Wextra -Wpedantic -Werror`：`22/22` 用例、`1,443,791/1,443,791` 断言通过
-- **真实机械臂 14 轴数据验证**（4 份双臂 200 Hz / 21,378 帧 CSV，54 种模式 × 21,377 帧 = **1,154,358 次 14 轴求解**）：
-  - `-110` / `-111` / `-104` 求解报错：**0**
-  - 3 份平滑控制数据最大 14 轴同步偏差：`<= 1.96e-15 s`（全模式含极端未平滑输入 `<= 3.64e-12 s`）
-  - 限幅越界、`C²` 连续性断层、积分误差、`NaN`、热路径堆分配：**全部 0**
-  - 200 Hz 14 轴稳态平均延迟：`13 ~ 23 µs`
+- **单元测试**：`test-target 1000000`（含 100 万级随机轨迹及全部回归套件，含 `generalization-dofs-and-rates` 新增 `10,268` 断言、耗时 `< 0.01 s`）
+  - `WITH_CLOUD_CLIENT=ON` Release（`g++ 11 -O3 -mfma`）：**`26/26` 用例、`5,512,361/5,512,361` 断言全通过**（`3.48 s`，`0 warning`）
+  - `WITH_CLOUD_CLIENT=OFF`（`g++ 11 -O3 -mfma` / `-mno-fma`、`clang++ 14 -O3`）：**`26/26` 用例、`5,512,362/5,512,362` 断言全通过**（`g++ -O3 -mfma` `3.41 s` / `-mno-fma` `3.72 s` / `clang++` `5.75 s`，`0 warning`）
+  - `WITH_CLOUD_CLIENT=ON` + `ASan+UBSan+float-divide-by-zero`（`g++ 11 -O2 -mfma -fno-sanitize-recover=all`）：**`26/26` 用例、`5,512,361/5,512,361` 断言全通过**（`10.47 s`，`0 warning`）
+  - 定点回归实测：`10 kHz / 1000 s`（1,000 万拍）`Discrete` `delta_ticks=0, out.time-dur=0`；`4 kHz/100 s`、`8 kHz/100 s`、`300 Hz/500 s` `Cont/Disc` `6/6 diff_tick=0`；外部 `output.time = NaN/±Inf` `3/3` 返回 `-100` 零传播
+- **泛化多形态与多频实测**（全谱系多形态与多频率实测）：
+  - `1–32 DoF` 47 组多机器人形态（滑台/云台/Delta/SCARA/工业臂/协作臂 VLA/四足/天机 14 轴 `100/200/500/1000 Hz` 4 CSV 多频重采样/移动双臂/23 & 29 DoF 人形/32 DoF 灵巧手）：单编译器 `1,472,698` 拍、超 `110 万` 次求解，`real_bad=0`、`limC/limPB=0`、`endV 违例=0`（实际终点速度误差 `<= 7e-11`）；
+  - `19` 档频率矩阵（`10 Hz–8 kHz`）+ 时钟抖动/动态升降频 + 高频长程 `Discrete` 400 万拍累加：单编译器 `62,738` 拍 `real_bad=0`，`Discrete` 4M 拍 `tick_diff=0`、`drift_p<=2.44e-15`；
+  - 异构 8 线程并发（`1@8kHz`, `6@1kHz`, `14@200Hz`, `29@1kHz`, `32@200Hz`, `Dyn(32)@30Hz`, `Dyn(14)@8kHz`, `Dyn(0)@1kHz`）：`TSan` 与 `ASan+UBSan+float-divide-by-zero` 全 `0` 错误。
 
 ## 部署注意事项
 
 1. **上游输入钳位**：若上游 QP/MPC 求解器存在 `1e-14` 量级的浮点残差，送入 Ruckig 前需先对 `target_velocity` / `target_acceleration` 做严格限值包络钳位，否则零容差校验会返回 `-100 (ErrorInvalidInput)`。
 2. **位置软限位与耦合约束**：本库不直接内置关节位置上下限或手腕差速耦合约束，真机链路应配合上游安全滤波器或外层保护使用。
-3. **嵌入式栈空间**：由于事务暂存 `work_profiles`，`Ruckig<14>` 对象体积约为 `36.5 KB`；栈空间小于 `64 KB` 的实时线程建议静态分配或在初始化阶段堆分配。
+3. **嵌入式栈空间红线**（计入约 `9 KiB` 最深求解调用链）：
+   - `32 KiB` 实时线程栈：仅限 `N <= 8`（`N >= 12` 必须使用堆/静态预分配或 `DynamicDOFs`）；
+   - `64 KiB` 实时线程栈（如部分 QNX/嵌入式配置）：`N = 14` 已逼近上限（`~56 KiB`），`N >= 16` 必须改为堆/静态预分配或 `DynamicDOFs`；
+   - `128 KiB` 实时线程栈：`N >= 32`（`~116 KiB`）及 `N = 64`（`~221 KiB`）必须改为堆/静态预分配或 `DynamicDOFs`。
+4. **周期切换与 `Continuous` / `Discrete` 契约**：
+   - `Discrete` 模式下运行时修改 `otg.delta_time` **不会**自动重算，切频后须显式调用 `otg.reset()` 以按新周期重离散化；逐拍变步长/时钟抖动闭环请使用 `Continuous`；
+   - `Continuous` 按既有契约不设提前 `finished_tol`，不可提前于 `duration` 结束；`Discrete` 与 `Continuous` 恒频模式均内置定步长计数消除长程累加漂移（`10 kHz / 1000 s` 实测零误差）；
+   - `Trajectory::at_times` 参数容器类型随 `WITH_CLOUD_CLIENT` 切换（`OFF` 为 `std::array<T, 1>`，`ON` 为 `std::vector<T>`）。
+5. **硬实时控制环建议**：
+   - 硬实时控制环建议使用 `-DBUILD_CLOUD_CLIENT=OFF` 与默认无异常 `Ruckig<...>`（`throw_error = false`）C++ 核心接口（热路径严格零堆分配、无锁无全局可变状态，普通无重算 `update()` 单拍 `< 0.5 µs`）；硬实时内环勿直接经由 Python/Rust FFI 封装层调用；
+   - `<= 1 kHz (1000 µs)` 下全自由度均具充分裕度；`4–8 kHz (250–125 µs)` 硬实时部署建议配合 CPU 核隔离与 `SCHED_FIFO`，并对上游输入做好物理量纲与限幅钳位，避免极端病态非对称参数触发冷路径全量回退（最坏可达 `~500 µs` 量级）。
 
 ## 许可证
 
