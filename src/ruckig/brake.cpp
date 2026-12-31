@@ -29,7 +29,10 @@ inline double v_at_t(double v0, double a0, double j, double t) {
 }
 
 inline double v_at_a_zero(double v0, double a0, double j) {
-    return v0 + (a0 * a0)/(2 * j);
+    if (std::abs(a0) <= 1e150) {
+        return v0 + (a0 * a0)/(2 * j);
+    }
+    return v0 + 0.5 * a0 * (a0 / j);
 }
 
 void BrakeProfile::acceleration_brake(double v0, double a0, double vMax, double vMin, double aMax, double aMin, double jMax) {
@@ -78,8 +81,19 @@ void BrakeProfile::acceleration_brake(double v0, double a0, double vMax, double 
 void BrakeProfile::velocity_brake(double v0, double a0, double vMax, double vMin, double, double aMin, double jMax) {
     j[0] = -jMax;
     const double t_to_a_min = (a0 - aMin)/jMax;
-    const double t_to_v_max = a0/jMax + std::sqrt(std::max(0.0, a0*a0 + 2 * jMax * (v0 - vMax))) / std::abs(jMax);
-    const double t_to_v_min = a0/jMax + std::sqrt(std::max(0.0, a0*a0 / 2 + jMax * (v0 - vMin))) / std::abs(jMax);
+    const double a0_abs = std::abs(a0);
+    const double j_abs = std::abs(jMax);
+    double t_to_v_max;
+    double t_to_v_min;
+    if (a0_abs <= 1e150) {
+        t_to_v_max = a0/jMax + std::sqrt(std::max(0.0, a0*a0 + 2 * jMax * (v0 - vMax))) / j_abs;
+        t_to_v_min = a0/jMax + std::sqrt(std::max(0.0, a0*a0 / 2 + jMax * (v0 - vMin))) / j_abs;
+    } else {
+        const double j_over_a = jMax / a0_abs;
+        const double scale_t = a0_abs / j_abs;
+        t_to_v_max = a0/jMax + scale_t * std::sqrt(std::max(0.0, 1.0 + 2.0 * j_over_a * ((v0 - vMax) / a0_abs)));
+        t_to_v_min = a0/jMax + scale_t * std::sqrt(std::max(0.0, 0.5 + j_over_a * ((v0 - vMin) / a0_abs)));
+    }
     const double t_min_to_v_max = std::min(t_to_v_max, t_to_v_min);
     const double t_a_margin = -aMin / jMax; // > 0 since aMin and jMax have opposite signs
 

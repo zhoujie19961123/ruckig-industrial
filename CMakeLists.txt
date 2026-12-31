@@ -9,10 +9,14 @@ include(GNUInstallDirs)
 
 option(BUILD_EXAMPLES "Build example programs" ON)
 option(BUILD_PYTHON_MODULE "Build Python wrapper with nanobind" OFF)
-option(BUILD_CLOUD_CLIENT "Build cloud client to calculate Ruckig Pro trajectories remotely" ON)
+option(BUILD_CLOUD_CLIENT "Build cloud client to calculate Ruckig Pro trajectories remotely" OFF)
 option(BUILD_TESTS "Build tests" ON)
 option(BUILD_BENCHMARK "Build benchmark" OFF)
-option(BUILD_SHARED_LIBS "Build as shared library" ON)
+option(BUILD_SHARED_LIBS "Build as shared library" OFF)
+option(RUCKIG_ENABLE_TIMING "Enable steady_clock timing in Ruckig::update and advance" ON)
+option(RUCKIG_ENABLE_LTO "Enable Link-Time Optimization (IPO)" OFF)
+option(RUCKIG_ENABLE_FAST_MATH_ERRNO "Compile with -fno-math-errno on GCC/Clang" OFF)
+option(RUCKIG_ENABLE_NATIVE "Compile with -march=native on GCC/Clang" OFF)
 
 if(WIN32 AND BUILD_SHARED_LIBS)
   option(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS "On Windows, export all symbols when building a shared library." ON)
@@ -33,24 +37,49 @@ add_library(ruckig
   src/ruckig/velocity_third_step2.cpp
 )
 
-target_compile_features(ruckig PUBLIC cxx_std_20)
+target_compile_features(ruckig PUBLIC cxx_std_17)
+set_target_properties(ruckig PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(ruckig PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_link_libraries(ruckig PUBLIC)
 
+if(NOT RUCKIG_ENABLE_TIMING)
+  target_compile_definitions(ruckig PUBLIC RUCKIG_ENABLE_TIMING=0)
+endif()
+
+if(RUCKIG_ENABLE_LTO)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT _ruckig_ipo_ok OUTPUT _ruckig_ipo_err)
+  if(_ruckig_ipo_ok)
+    set_target_properties(ruckig PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
+  else()
+    message(WARNING "LTO/IPO requested via RUCKIG_ENABLE_LTO but not supported: ${_ruckig_ipo_err}")
+  endif()
+endif()
+
+if(RUCKIG_ENABLE_FAST_MATH_ERRNO AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(ruckig PRIVATE -fno-math-errno)
+endif()
+
+if(RUCKIG_ENABLE_NATIVE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(ruckig PRIVATE -march=native)
+endif()
+
 if(MSVC)
   target_compile_definitions(ruckig PUBLIC _USE_MATH_DEFINES)
 endif()
 
 if(BUILD_CLOUD_CLIENT)
+  find_package(Threads REQUIRED)
   target_sources(ruckig PRIVATE src/ruckig/cloud_client.cpp)
   target_include_directories(ruckig PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/ruckig/third_party>
   )
   target_compile_definitions(ruckig PUBLIC WITH_CLOUD_CLIENT)
+  target_link_libraries(ruckig PUBLIC Threads::Threads)
   if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     # On QNX the BSD socket API (socket, connect, getaddrinfo, ...) lives in libsocket, not libc.
     target_link_libraries(ruckig PRIVATE socket)

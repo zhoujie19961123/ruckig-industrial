@@ -45,6 +45,8 @@ mod ffi {
         fn input_get_min_position(input: &InputParameter) -> &CxxVector<f64>;
         fn input_clear_intermediate_positions(input: Pin<&mut InputParameter>);
         fn input_reserve_intermediate_positions(input: Pin<&mut InputParameter>, count: usize);
+        fn input_resize_intermediate_positions(input: Pin<&mut InputParameter>, count: usize);
+        unsafe fn input_set_intermediate_position(input: Pin<&mut InputParameter>, index: usize, data: *const f64, len: usize);
         unsafe fn input_push_intermediate_position(input: Pin<&mut InputParameter>, data: *const f64, len: usize);
         fn input_get_intermediate_positions_count(input: &InputParameter) -> usize;
         fn input_get_intermediate_position(input: &InputParameter, index: usize) -> &CxxVector<f64>;
@@ -92,6 +94,17 @@ fn traj_at_time_impl(inner: &ffi::Trajectory, time: f64) -> (Vec<f64>, Vec<f64>,
     (pos, vel, acc)
 }
 
+fn traj_at_time_into_impl(inner: &ffi::Trajectory, time: f64, pos: &mut [f64], vel: &mut [f64], acc: &mut [f64]) -> bool {
+    let dofs = ffi::traj_get_dofs(inner);
+    if pos.len() < dofs || vel.len() < dofs || acc.len() < dofs {
+        return false;
+    }
+    unsafe {
+        ffi::traj_at_time(inner, time, pos.as_mut_ptr(), vel.as_mut_ptr(), acc.as_mut_ptr(), dofs);
+    }
+    true
+}
+
 impl Trajectory {
     pub fn new_direct(dofs: usize) -> Self {
         Self(ffi::traj_new_direct(dofs))
@@ -108,6 +121,10 @@ impl Trajectory {
     pub fn at_time(&self, time: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
         traj_at_time_impl(&self.0, time)
     }
+
+    pub fn at_time_into(&self, time: f64, pos: &mut [f64], vel: &mut [f64], acc: &mut [f64]) -> bool {
+        traj_at_time_into_impl(&self.0, time, pos, vel, acc)
+    }
 }
 
 impl<'a> TrajectoryRef<'a> {
@@ -117,6 +134,10 @@ impl<'a> TrajectoryRef<'a> {
 
     pub fn at_time(&self, time: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
         traj_at_time_impl(self.inner, time)
+    }
+
+    pub fn at_time_into(&self, time: f64, pos: &mut [f64], vel: &mut [f64], acc: &mut [f64]) -> bool {
+        traj_at_time_into_impl(self.inner, time, pos, vel, acc)
     }
 }
 
@@ -275,13 +296,10 @@ impl InputParameter {
             ffi::input_set_min_position(self.inner.pin_mut(),         self.min_position.as_ptr(),         self.min_position.len());
         }
 
-        ffi::input_clear_intermediate_positions(self.inner.pin_mut());
-        if !self.intermediate_positions.is_empty() {
-            ffi::input_reserve_intermediate_positions(self.inner.pin_mut(), self.intermediate_positions.len());
-            for row in &self.intermediate_positions {
-                unsafe {
-                    ffi::input_push_intermediate_position(self.inner.pin_mut(), row.as_ptr(), row.len());
-                }
+        ffi::input_resize_intermediate_positions(self.inner.pin_mut(), self.intermediate_positions.len());
+        for (i, row) in self.intermediate_positions.iter().enumerate() {
+            unsafe {
+                ffi::input_set_intermediate_position(self.inner.pin_mut(), i, row.as_ptr(), row.len());
             }
         }
     }

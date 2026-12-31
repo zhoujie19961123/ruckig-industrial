@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -54,6 +56,21 @@ private:
 
     StandardVector<ControlInterface, DOFs> inp_per_dof_control_interface;
     StandardVector<Synchronization, DOFs> inp_per_dof_synchronization;
+
+    struct DofStep1Key {
+        double p0, v0, a0, pf, vf, af;
+        double v_max, v_min, a_max, a_min, j_max;
+        uint8_t ci;
+        uint8_t enabled;
+    };
+
+    StandardVector<DofStep1Key, DOFs> cached_s1_key;
+    StandardVector<uint8_t, DOFs> cached_s1_valid;
+    StandardVector<double, DOFs> cached_s1_spatial_scale;
+    StandardVector<double, DOFs> cached_s1_time_scale;
+    StandardVector<double, DOFs> cached_s2_t_profile;
+    StandardVector<uint8_t, DOFs> cached_s2_valid;
+    StandardVector<uint8_t, DOFs> s1_hit_this_call;
 
     struct DofLimits {
         double vMax;
@@ -1626,6 +1643,7 @@ private:
                 }
 
                 Profile& p = profiles[dof];
+                cached_s2_valid[dof] = 0;
                 p.set_boundary(blocks[dof].p_min);
                 const double t_profile = t_sync - p.brake.duration - p.accel.duration;
                 p.t = p_anchor.t;
@@ -1649,13 +1667,16 @@ private:
                     if (limiting_is_phase && dof == *limiting_dof) {
                         continue;
                     }
+                    cached_s2_valid[dof] = 0;
                     profiles[dof].set_boundary(blocks[dof].p_min);
                 }
                 return false;
             }
 
+            cached_s2_valid[anchor_dof] = 0;
             profiles[anchor_dof] = p_anchor_cand;
             if (has_lim_cand) {
+                cached_s2_valid[*limiting_dof] = 0;
                 profiles[*limiting_dof] = p_lim_cand;
             }
             if (limiting_is_phase) {
@@ -1876,7 +1897,7 @@ private:
         }
 
         // Test them in sorted order
-        auto idx_end = any_interval ? idx.end() : idx.begin() + degrees_of_freedom;
+        auto idx_end = any_interval ? idx.end() : idx.begin() + static_cast<std::ptrdiff_t>(degrees_of_freedom);
         std::iota(idx.begin(), idx_end, 0);
         std::sort(idx.begin(), idx_end, [&](size_t i, size_t j) { return possible_t_syncs[i] < possible_t_syncs[j]; });
 
@@ -1891,7 +1912,7 @@ private:
                 t_min_req = *t_min;
             }
         }
-        for (auto i = idx.begin() + degrees_of_freedom - 1; i != idx_end; ++i) {
+        for (auto i = idx.begin() + static_cast<std::ptrdiff_t>(degrees_of_freedom - 1); i != idx_end; ++i) {
             const double possible_t_sync = possible_t_syncs[*i];
             if (possible_t_sync < 0.0 || possible_t_sync < t_min_req || std::isinf(possible_t_sync)) {
                 continue;
@@ -1918,7 +1939,8 @@ private:
             }
 
             const auto div = std::div(static_cast<long>(*i), static_cast<long>(degrees_of_freedom));
-            limiting_dof = div.rem;
+            limiting_dof = static_cast<size_t>(div.rem);
+            cached_s2_valid[limiting_dof.value()] = 0;
             switch (div.quot) {
                 case 0: {
                     profiles[limiting_dof.value()] = blocks[limiting_dof.value()].p_min;
@@ -1940,7 +1962,11 @@ public:
     size_t degrees_of_freedom;
 
     template<size_t D = DOFs, typename std::enable_if<(D >= 1), int>::type = 0>
-    explicit TargetCalculator(): degrees_of_freedom(DOFs) { }
+    explicit TargetCalculator(): degrees_of_freedom(DOFs) {
+        cached_s1_valid.fill(0);
+        cached_s2_valid.fill(0);
+        s1_hit_this_call.fill(0);
+    }
 
     template<size_t D = DOFs, typename std::enable_if<(D == 0), int>::type = 0>
     explicit TargetCalculator(size_t dofs): degrees_of_freedom(dofs) {
@@ -1952,10 +1978,24 @@ public:
         time_scale.resize(dofs);
         inp_per_dof_control_interface.resize(dofs);
         inp_per_dof_synchronization.resize(dofs);
+        cached_s1_key.resize(dofs);
+        cached_s1_valid.resize(dofs, 0);
+        cached_s1_spatial_scale.resize(dofs, 1.0);
+        cached_s1_time_scale.resize(dofs, 1.0);
+        cached_s2_t_profile.resize(dofs, 0.0);
+        cached_s2_valid.resize(dofs, 0);
+        s1_hit_this_call.resize(dofs, 0);
         new_phase_control.resize(dofs);
         pd.resize(dofs);
         possible_t_syncs.resize(3*dofs+1);
         idx.resize(3*dofs+1);
+    }
+
+    //! Reset cached per-DoF Step 1 / Step 2 results
+    void reset() {
+        std::fill(cached_s1_valid.begin(), cached_s1_valid.end(), uint8_t{0});
+        std::fill(cached_s2_valid.begin(), cached_s2_valid.end(), uint8_t{0});
+        std::fill(s1_hit_this_call.begin(), s1_hit_this_call.end(), uint8_t{0});
     }
 
     //! Calculate the time-optimal waypoint-based trajectory
@@ -1972,6 +2012,9 @@ public:
             inp_per_dof_synchronization[dof] = inp.per_dof_synchronization ? inp.per_dof_synchronization.value()[dof] : inp.synchronization;
 
             if (!inp.enabled[dof]) {
+                cached_s1_valid[dof] = 0;
+                cached_s2_valid[dof] = 0;
+                s1_hit_this_call[dof] = 0;
                 p.t = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
                 p.t_sum = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
                 p.j = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -2000,6 +2043,44 @@ public:
                 time_scale[dof] = 1.0;
                 continue;
             }
+
+            DofStep1Key s1_key;
+            std::memset(&s1_key, 0, sizeof(s1_key));
+            s1_key.p0 = inp.current_position[dof];
+            s1_key.v0 = inp.current_velocity[dof];
+            s1_key.a0 = inp.current_acceleration[dof];
+            s1_key.pf = inp.target_position[dof];
+            s1_key.vf = inp.target_velocity[dof];
+            s1_key.af = inp.target_acceleration[dof];
+            s1_key.v_max = inp.max_velocity[dof];
+            s1_key.v_min = inp_min_velocity[dof];
+            s1_key.a_max = inp.max_acceleration[dof];
+            s1_key.a_min = inp_min_acceleration[dof];
+            s1_key.j_max = inp.max_jerk[dof];
+            s1_key.ci = static_cast<uint8_t>(inp_per_dof_control_interface[dof]);
+            s1_key.enabled = 1;
+
+            if (cached_s1_valid[dof] && std::memcmp(&s1_key, &cached_s1_key[dof], sizeof(DofStep1Key)) == 0) {
+                spatial_scale[dof] = cached_s1_spatial_scale[dof];
+                time_scale[dof] = cached_s1_time_scale[dof];
+                if constexpr (return_error_at_maximal_duration) {
+                    if (blocks[dof].p_min.brake.duration > 7.6e3 || blocks[dof].t_min > 7.6e3) {
+                        cached_s1_valid[dof] = 0;
+                        cached_s2_valid[dof] = 0;
+                        s1_hit_this_call[dof] = 0;
+                        return Result::ErrorTrajectoryDuration;
+                    }
+                }
+                if (!cached_s2_valid[dof]) {
+                    p.set_boundary(blocks[dof].p_min);
+                }
+                s1_hit_this_call[dof] = 1;
+                continue;
+            }
+
+            s1_hit_this_call[dof] = 0;
+            cached_s1_valid[dof] = 0;
+            cached_s2_valid[dof] = 0;
 
             compute_scales(dof, inp, spatial_scale[dof], time_scale[dof]);
 
@@ -2056,17 +2137,36 @@ public:
             if (!found_profile) {
                 if (has_zero_limits) {
                     if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("zero limits conflict in step 1, dof: " + std::to_string(dof) + " input: " + inp.to_string());
+#else
+                        static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                     }
                     return Result::ErrorZeroLimits;
 
                 } else {
                     if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("error in step 1, dof: " + std::to_string(dof) + " input: " + inp.to_string());
+#else
+                        static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                     }
                     return Result::ErrorExecutionTimeCalculation;
                 }
             }
+
+            if constexpr (return_error_at_maximal_duration) {
+                if (blocks[dof].t_min > 7.6e3) {
+                    return Result::ErrorTrajectoryDuration;
+                }
+            }
+
+            cached_s1_key[dof] = s1_key;
+            cached_s1_spatial_scale[dof] = spatial_scale[dof];
+            cached_s1_time_scale[dof] = time_scale[dof];
+            cached_s1_valid[dof] = 1;
 
             // std::cout << dof << " profile step1: " << blocks[dof].to_string() << std::endl;
         }
@@ -2083,6 +2183,7 @@ public:
                     return Result::ErrorTrajectoryDuration;
                 }
             }
+            cached_s2_valid[0] = 0;
             work_profiles[0] = blocks[0].p_min;
             commit_trajectory(traj, total_duration);
             return Result::Working;
@@ -2112,13 +2213,21 @@ public:
 
                     if (has_zero_limits) {
                         if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("zero limits conflict with other degrees of freedom in time synchronization " + std::to_string(t_sync));
+#else
+                            static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                         }
                         return Result::ErrorZeroLimits;
 
                     } else {
                         if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("error in time synchronization: " + std::to_string(t_sync));
+#else
+                            static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                         }
                         return Result::ErrorSynchronizationCalculation;
                     }
@@ -2141,6 +2250,7 @@ public:
             for (size_t dof = 0; dof < degrees_of_freedom; ++dof) {
                 if (inp.enabled[dof] && inp_per_dof_synchronization[dof] == Synchronization::None) {
                     if (!discrete_duration) {
+                        cached_s2_valid[dof] = 0;
                         work_profiles[dof] = blocks[dof].p_min;
                         if (blocks[dof].t_min > total_duration) {
                             total_duration = blocks[dof].t_min;
@@ -2165,12 +2275,20 @@ public:
                             if (std::isinf(t_dof)) {
                                 if (is_dof_zero_limited(dof, inp)) {
                                     if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                                         throw RuckigError("zero limits conflict in discrete duration for dof: " + std::to_string(dof));
+#else
+                                        static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                                     }
                                     return Result::ErrorZeroLimits;
                                 }
                                 if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                                     throw RuckigError("error in discrete duration for dof: " + std::to_string(dof));
+#else
+                                    static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                                 }
                                 return Result::ErrorSynchronizationCalculation;
                             }
@@ -2184,33 +2302,56 @@ public:
                             Profile& p = work_profiles[dof];
                             const double t_tol_dof = 4 * eps * std::max(1.0, t_dof);
                             if (std::abs(t_dof - blocks[dof].t_min) <= t_tol_dof) {
+                                cached_s2_valid[dof] = 0;
                                 p = blocks[dof].p_min;
                                 solved_none = true;
                             } else if (blocks[dof].a && std::abs(t_dof - blocks[dof].a->right) <= t_tol_dof) {
+                                cached_s2_valid[dof] = 0;
                                 p = blocks[dof].a->profile;
                                 solved_none = true;
                             } else if (blocks[dof].b && std::abs(t_dof - blocks[dof].b->right) <= t_tol_dof) {
+                                cached_s2_valid[dof] = 0;
                                 p = blocks[dof].b->profile;
                                 solved_none = true;
                             } else {
-                                const double t_profile_dof = t_dof - p.brake.duration - p.accel.duration;
-                                if (solve_step2(dof, inp, p, t_profile_dof)) {
+                                const double t_profile_dof = t_dof - blocks[dof].p_min.brake.duration - blocks[dof].p_min.accel.duration;
+                                if (s1_hit_this_call[dof] && cached_s2_valid[dof]
+                                    && std::memcmp(&t_profile_dof, &cached_s2_t_profile[dof], sizeof(double)) == 0) {
                                     solved_none = true;
-                                } else if (none_attempt == 0 && !is_dof_strictly_zero_limited(dof, inp) && (!blocks[dof].a || !blocks[dof].b)) {
+                                } else {
+                                    cached_s2_valid[dof] = 0;
                                     p.set_boundary(blocks[dof].p_min);
-                                    if (refine_step1_block(dof, inp, p, blocks[dof], t_dof, true)) {
+                                    if (solve_step2(dof, inp, p, t_profile_dof)) {
+                                        cached_s2_t_profile[dof] = t_profile_dof;
+                                        cached_s2_valid[dof] = 1;
+                                        solved_none = true;
+                                    } else if (none_attempt == 0 && !is_dof_strictly_zero_limited(dof, inp) && (!blocks[dof].a || !blocks[dof].b)) {
+                                        cached_s1_valid[dof] = 0;
+                                        cached_s2_valid[dof] = 0;
+                                        s1_hit_this_call[dof] = 0;
                                         p.set_boundary(blocks[dof].p_min);
+                                        if (refine_step1_block(dof, inp, p, blocks[dof], t_dof, true)) {
+                                            p.set_boundary(blocks[dof].p_min);
+                                        } else {
+                                            if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
+                                                throw RuckigError("error in step 2 in dof: " + std::to_string(dof) + " for t sync: " + std::to_string(t_dof) + " input: " + inp.to_string());
+#else
+                                                static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
+                                            }
+                                            return Result::ErrorSynchronizationCalculation;
+                                        }
                                     } else {
                                         if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                                             throw RuckigError("error in step 2 in dof: " + std::to_string(dof) + " for t sync: " + std::to_string(t_dof) + " input: " + inp.to_string());
+#else
+                                            static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                                         }
                                         return Result::ErrorSynchronizationCalculation;
                                     }
-                                } else {
-                                    if constexpr (throw_error) {
-                                        throw RuckigError("error in step 2 in dof: " + std::to_string(dof) + " for t sync: " + std::to_string(t_dof) + " input: " + inp.to_string());
-                                    }
-                                    return Result::ErrorSynchronizationCalculation;
                                 }
                             }
                         }
@@ -2231,6 +2372,7 @@ public:
                 // Copy all profiles for end state
                 for (size_t dof = 0; dof < degrees_of_freedom; ++dof) {
                     if (inp.enabled[dof]) {
+                        cached_s2_valid[dof] = 0;
                         work_profiles[dof] = blocks[dof].p_min;
                     }
                 }
@@ -2290,23 +2432,42 @@ public:
                 // (blocks[dof].t_min, a->right, b->right all include brake and accel durations)
                 const double t_tol_dof = 4 * eps * std::max(1.0, t_target);
                 if (std::abs(t_target - blocks[dof].t_min) <= t_tol_dof) {
+                    cached_s2_valid[dof] = 0;
                     p = blocks[dof].p_min;
                     continue;
                 } else if (blocks[dof].a && std::abs(t_target - blocks[dof].a->right) <= t_tol_dof) {
+                    cached_s2_valid[dof] = 0;
                     p = blocks[dof].a->profile;
                     continue;
                 } else if (blocks[dof].b && std::abs(t_target - blocks[dof].b->right) <= t_tol_dof) {
+                    cached_s2_valid[dof] = 0;
                     p = blocks[dof].b->profile;
                     continue;
                 }
 
-                const double t_profile = t_target - p.brake.duration - p.accel.duration;
-                const bool found_time_synchronization = solve_step2(dof, inp, p, t_profile);
+                const double t_profile = t_target - blocks[dof].p_min.brake.duration - blocks[dof].p_min.accel.duration;
+                bool found_time_synchronization {false};
+                if (s1_hit_this_call[dof] && cached_s2_valid[dof]
+                    && std::memcmp(&t_profile, &cached_s2_t_profile[dof], sizeof(double)) == 0) {
+                    found_time_synchronization = true;
+                } else {
+                    cached_s2_valid[dof] = 0;
+                    p.set_boundary(blocks[dof].p_min);
+                    found_time_synchronization = solve_step2(dof, inp, p, t_profile);
+                    if (found_time_synchronization) {
+                        cached_s2_t_profile[dof] = t_profile;
+                        cached_s2_valid[dof] = 1;
+                    }
+                }
                 if (!found_time_synchronization) {
                     if (resync_attempt < degrees_of_freedom && !is_dof_strictly_zero_limited(dof, inp)
                         && (!blocks[dof].a || !blocks[dof].b)) {
+                        cached_s1_valid[dof] = 0;
+                        cached_s2_valid[dof] = 0;
+                        s1_hit_this_call[dof] = 0;
                         p.set_boundary(blocks[dof].p_min);
                         if (refine_step1_block(dof, inp, p, blocks[dof], t_target, discrete_duration)) {
+                            std::fill(cached_s2_valid.begin(), cached_s2_valid.end(), uint8_t{0});
                             for (size_t d = 0; d < degrees_of_freedom; ++d) {
                                 if (inp.enabled[d]) {
                                     work_profiles[d].set_boundary(blocks[d].p_min);
@@ -2317,7 +2478,11 @@ public:
                         }
                     }
                     if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("error in step 2 in dof: " + std::to_string(dof) + " for t sync: " + std::to_string(t_target) + " input: " + inp.to_string());
+#else
+                        static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                     }
                     return Result::ErrorSynchronizationCalculation;
                 }
@@ -2331,7 +2496,11 @@ public:
         }
 
         if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
             throw RuckigError("error in step 2 resync loop exhausted for input: " + inp.to_string());
+#else
+            static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
         }
         return Result::ErrorSynchronizationCalculation;
     }

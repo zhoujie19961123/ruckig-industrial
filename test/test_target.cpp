@@ -1,7 +1,9 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
+#include <cfenv>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <random>
@@ -2659,21 +2661,14 @@ TEST_CASE("regression-r2-must-fix-and-should-fix") {
         std::vector<Bound> short_ext(2);
         CHECK_THROWS_AS( traj.get_position_extrema(short_ext), RuckigError );
 
-        // Mismatched inner DoF count (and outer time count under cloud build) in at_times throws
-#if defined WITH_CLOUD_CLIENT
+        // Mismatched inner DoF count and outer time count in at_times throw (unified std::vector API)
         std::vector<double> times {0.0, 0.5};
         std::vector<std::vector<double>> bad_outer(1, std::vector<double>(3, 0.0));
         std::vector<std::vector<double>> ok_mat(2, std::vector<double>(3, 0.0));
         std::vector<std::vector<double>> bad_inner(2, std::vector<double>(2, 0.0));
         CHECK_THROWS_AS( traj.at_times(times, bad_outer, ok_mat, ok_mat), RuckigError );
         CHECK_THROWS_AS( traj.at_times(times, ok_mat, bad_inner, ok_mat), RuckigError );
-#else
-        std::array<double, 1> times {0.0};
-        std::array<std::vector<double>, 1> ok_mat {std::vector<double>(3, 0.0)};
-        std::array<std::vector<double>, 1> bad_inner {std::vector<double>(2, 0.0)};
-        CHECK_THROWS_AS( traj.at_times(times, ok_mat, bad_inner, ok_mat), RuckigError );
         CHECK_THROWS_AS( traj.at_times(times, bad_inner, ok_mat, ok_mat), RuckigError );
-#endif
 
         // Short threshold or intermediate waypoint in filter_intermediate_positions throws
         inp.intermediate_positions = {{0.5, 1.0, 1.5}};
@@ -3170,10 +3165,25 @@ TEST_CASE("regression-r2-industrial-audit") {
             CHECK( otg_ref.update(inp_ref, out_ref) == Result::Working );
 
             InputParameter<2> inp_bad = inp;
-            inp_bad.max_velocity[0] = 0.0001;
+            inp_bad.max_velocity[0] = 0.05;
             inp_bad.max_jerk[1] = 0.0;
             CHECK_THROWS_AS( otg.update(inp_bad, out), RuckigError );
 
+            CHECK( otg.update(inp, out) == Result::Working );
+            CHECK_FALSE( out.new_calculation );
+            CHECK( out.new_position[0] == out_ref.new_position[0] );
+            CHECK( out.new_velocity[0] == out_ref.new_velocity[0] );
+            CHECK( out.new_acceleration[0] == out_ref.new_acceleration[0] );
+
+            // P0-2: when axis 0 already exceeds 7.6e3 s, ErrorTrajectoryDuration (-101) takes priority over -104
+            // and RuckigThrow must return -101 without throwing or corrupting the active trajectory.
+            out.pass_to_input(inp);
+            out_ref.pass_to_input(inp_ref);
+            InputParameter<2> inp_dur_first = inp;
+            inp_dur_first.max_velocity[0] = 0.0001;
+            inp_dur_first.max_jerk[1] = 0.0;
+            CHECK( otg.update(inp_dur_first, out) == Result::ErrorTrajectoryDuration );
+            CHECK( otg_ref.update(inp_ref, out_ref) == Result::Working );
             CHECK( otg.update(inp, out) == Result::Working );
             CHECK_FALSE( out.new_calculation );
             CHECK( out.new_position[0] == out_ref.new_position[0] );
@@ -5278,13 +5288,8 @@ TEST_CASE("generalization-dofs-and-rates") {
         CHECK( sec == 1 );
         traj.at_time(std::numeric_limits<double>::quiet_NaN(), p, v, a, j, sec);
         CHECK( sec == 0 );
-#if defined WITH_CLOUD_CLIENT
         std::vector<double> times {0.0};
         std::vector<std::vector<double>> ps(1), vs(1), as(1);
-#else
-        std::array<double, 1> times {0.0};
-        std::array<std::vector<double>, 1> ps {}, vs {}, as {};
-#endif
         traj.at_times(times, ps, vs, as);
         std::vector<Bound> ext;
         traj.get_position_extrema(ext);
@@ -5523,6 +5528,389 @@ TEST_CASE("generalization-dofs-and-rates") {
             REQUIRE( otg.update(inp, out) == Result::Working );
             const double dur = out.trajectory.get_duration();
             CHECK( std::abs(dur - std::round(dur / 0.02) * 0.02) <= 1e-9 * std::max(1.0, dur) );
+        }
+    }
+}
+
+
+TEST_CASE("industrial-100x-phase1-regressions") {
+    SUBCASE("step2-fe-invalid-zero") {
+        Ruckig<1> otg;
+        InputParameter<1> inp;
+        inp.current_position[0] = -2.2063804049300693;
+        inp.current_velocity[0] = 1.8295261535636511;
+        inp.current_acceleration[0] = -1.0308719860376252;
+        inp.target_position[0] = 1.9952923047612592;
+        inp.target_velocity[0] = -2.8498241224369534;
+        inp.target_acceleration[0] = 3.9611656456947788;
+        inp.max_velocity[0] = 4.6971700640075333;
+        inp.min_velocity = std::array<double, 1>{-14.594448382843684};
+        inp.max_acceleration[0] = 10.737328179414659;
+        inp.min_acceleration = std::array<double, 1>{-0.83873453376673601};
+        inp.max_jerk[0] = 33.1841201560025;
+        inp.minimum_duration = 13.091781978626074;
+        Trajectory<1> traj;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        CHECK( otg.calculate(inp, traj) == Result::Working );
+        CHECK( std::fetestexcept(FE_INVALID) == 0 );
+        CHECK( traj.get_duration() == doctest::Approx(13.091781978626074).epsilon(1e-12) );
+
+        Profile p;
+        p.set_boundary(inp.current_position[0], inp.current_velocity[0], inp.current_acceleration[0],
+                       inp.target_position[0], inp.target_velocity[0], inp.target_acceleration[0]);
+        p.brake.duration = 0.0;
+        p.accel.duration = 0.0;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        PositionThirdOrderStep2 s2(13.091781978626074,
+                                   inp.current_position[0], inp.current_velocity[0], inp.current_acceleration[0],
+                                   inp.target_position[0], inp.target_velocity[0], inp.target_acceleration[0],
+                                   inp.max_velocity[0], (*inp.min_velocity)[0],
+                                   inp.max_acceleration[0], (*inp.min_acceleration)[0], inp.max_jerk[0]);
+        (void)s2.get_profile(p);
+        CHECK( std::fetestexcept(FE_INVALID) == 0 );
+
+        // 5,000 random 7-DoF solves must trigger zero FE_INVALID exceptions
+        constexpr size_t DOFs = 7;
+        Ruckig<DOFs> otg7 {0.005};
+        std::normal_distribution<double> position_dist {0.0, 4.0};
+        std::normal_distribution<double> dynamic_dist {0.0, 0.8};
+        std::uniform_real_distribution<double> limit_dist {0.1, 12.0};
+        Randomizer<DOFs, decltype(position_dist)> pd {position_dist, 101};
+        Randomizer<DOFs, decltype(dynamic_dist)> dd {dynamic_dist, 102};
+        Randomizer<DOFs, decltype(limit_dist)> ld {limit_dist, 103};
+        InputParameter<DOFs> i7;
+        Trajectory<DOFs> t7;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        size_t solved {0};
+        for (size_t k = 0; k < 5000; ++k) {
+            pd.fill(i7.current_position);
+            dd.fill_or_zero(i7.current_velocity, 0.9);
+            dd.fill_or_zero(i7.current_acceleration, 0.8);
+            pd.fill(i7.target_position);
+            dd.fill_or_zero(i7.target_velocity, 0.7);
+            dd.fill_or_zero(i7.target_acceleration, 0.6);
+            ld.fill(i7.max_velocity, i7.target_velocity);
+            ld.fill(i7.max_acceleration, i7.target_acceleration);
+            ld.fill(i7.max_jerk);
+            if (!otg7.validate_input<false>(i7)) continue;
+            (void)otg7.calculate(i7, t7);
+            ++solved;
+        }
+        CHECK( solved > 4000 );
+        CHECK( std::fetestexcept(FE_INVALID) == 0 );
+    }
+
+    SUBCASE("wcet-early-exit-and-brake-huge-a0") {
+        constexpr size_t N = 32;
+        Ruckig<DynamicDOFs> otg {N, 0.001};
+        Trajectory<DynamicDOFs> traj {N};
+        InputParameter<DynamicDOFs> good {N};
+        for (size_t d = 0; d < N; ++d) {
+            good.target_position[d] = 0.5;
+            good.max_velocity[d] = 2.0;
+            good.max_acceleration[d] = 4.0;
+            good.max_jerk[d] = 20.0;
+        }
+        REQUIRE( otg.calculate(good, traj) == Result::Working );
+        const double saved_dur = traj.get_duration();
+
+        InputParameter<DynamicDOFs> bad {N};
+        std::vector<double> vmin(N), amin(N);
+        for (size_t d = 0; d < N; ++d) {
+            bad.current_position[d] = -50.03299199454367;
+            bad.current_velocity[d] = -2145.153729348829;
+            bad.current_acceleration[d] = -2933.3249167822;
+            bad.target_position[d] = 53.07987953307551;
+            bad.target_velocity[d] = 1063.207231296406;
+            bad.target_acceleration[d] = -3655.249389792913;
+            bad.max_velocity[d] = 1710.23965756295;
+            vmin[d] = -3250.470885931355;
+            bad.max_acceleration[d] = 0.005890688246995444;
+            amin[d] = -9243.068332467645;
+            bad.max_jerk[d] = 1780007.750859698;
+        }
+        bad.min_velocity = vmin;
+        bad.min_acceleration = amin;
+        REQUIRE( otg.validate_input<false>(bad) );
+        CHECK( otg.calculate(bad, traj) == Result::ErrorTrajectoryDuration );
+        CHECK( traj.get_duration() == saved_dur );
+
+        // Subsequent valid solve must match a fresh instance bit-for-bit
+        REQUIRE( otg.calculate(good, traj) == Result::Working );
+        CHECK( traj.get_duration() == saved_dur );
+
+        // BrakeProfile must not overflow a0^2 for huge a0
+        BrakeProfile bp;
+        bp.get_position_brake_trajectory(0.0, 1e160, 1e155, -1e155, 1e150, -1e150, 1e150);
+        double ps {0.0}, vs {0.0}, as {1e160};
+        bp.finalize(ps, vs, as);
+        CHECK( std::isfinite(bp.duration) );
+        CHECK( bp.v[2] == 0.0 );
+        CHECK( bp.a[2] == 0.0 );
+    }
+
+    SUBCASE("dirty-axis-cache-bit-exact-and-reset") {
+        auto check_parity = [](const auto& hot_traj, const auto& cold_traj) {
+            CHECK( hot_traj.get_duration() == cold_traj.get_duration() );
+            const auto hp = hot_traj.get_profiles();
+            const auto cp = cold_traj.get_profiles();
+            REQUIRE( hp.size() == cp.size() );
+            for (size_t d = 0; d < hp[0].size(); ++d) {
+                CHECK( std::memcmp(&hp[0][d].t, &cp[0][d].t, sizeof(hp[0][d].t)) == 0 );
+                CHECK( std::memcmp(&hp[0][d].t_sum, &cp[0][d].t_sum, sizeof(hp[0][d].t_sum)) == 0 );
+                CHECK( std::memcmp(&hp[0][d].p, &cp[0][d].p, sizeof(hp[0][d].p)) == 0 );
+                CHECK( std::memcmp(&hp[0][d].v, &cp[0][d].v, sizeof(hp[0][d].v)) == 0 );
+                CHECK( std::memcmp(&hp[0][d].a, &cp[0][d].a, sizeof(hp[0][d].a)) == 0 );
+                CHECK( std::memcmp(&hp[0][d].j, &cp[0][d].j, sizeof(hp[0][d].j)) == 0 );
+                CHECK( std::memcmp(&hp[0][d].brake.t, &cp[0][d].brake.t, sizeof(hp[0][d].brake.t)) == 0 );
+                CHECK( hp[0][d].brake.duration == cp[0][d].brake.duration );
+            }
+        };
+
+        // 6-DoF mixed interface & synchronization, Continuous & Discrete
+        for (const auto disc : {DurationDiscretization::Continuous, DurationDiscretization::Discrete}) {
+            Ruckig<6> hot {0.001};
+            InputParameter<6> inp;
+            inp.duration_discretization = disc;
+            inp.per_dof_control_interface = std::array<ControlInterface, 6>{
+                ControlInterface::Position, ControlInterface::Position, ControlInterface::Position,
+                ControlInterface::Velocity, ControlInterface::Position, ControlInterface::Position
+            };
+            inp.per_dof_synchronization = std::array<Synchronization, 6>{
+                Synchronization::Time, Synchronization::None, Synchronization::TimeIfNecessary,
+                Synchronization::Time, Synchronization::Time, Synchronization::Time
+            };
+            for (size_t d = 0; d < 6; ++d) {
+                inp.current_position[d] = 0.1 * static_cast<double>(d);
+                inp.target_position[d] = 0.5 + 0.15 * static_cast<double>(d);
+                inp.target_velocity[d] = (d == 3) ? 0.4 : 0.0;
+                inp.max_velocity[d] = 2.0;
+                inp.max_acceleration[d] = 4.0;
+                inp.max_jerk[d] = 20.0;
+            }
+            Trajectory<6> thot, tcold;
+            REQUIRE( hot.calculate(inp, thot) == Result::Working );
+
+            // k=0 repeat (full Step 1 + Step 2 cache hit)
+            REQUIRE( hot.calculate(inp, thot) == Result::Working );
+            { Ruckig<6> cold {0.001}; REQUIRE( cold.calculate(inp, tcold) == Result::Working ); }
+            check_parity(thot, tcold);
+
+            // k=1 dirty axis change
+            inp.target_position[0] = 1.3;
+            REQUIRE( hot.calculate(inp, thot) == Result::Working );
+            { Ruckig<6> cold {0.001}; REQUIRE( cold.calculate(inp, tcold) == Result::Working ); }
+            check_parity(thot, tcold);
+
+            // k=1 sign-of-zero change (-0.0 vs +0.0)
+            inp.current_velocity[4] = -0.0;
+            REQUIRE( hot.calculate(inp, thot) == Result::Working );
+            { Ruckig<6> cold {0.001}; REQUIRE( cold.calculate(inp, tcold) == Result::Working ); }
+            check_parity(thot, tcold);
+
+            // Change Discrete None axis + reset()
+            inp.target_position[1] = 2.1;
+            REQUIRE( hot.calculate(inp, thot) == Result::Working );
+            hot.reset();
+            REQUIRE( hot.calculate(inp, thot) == Result::Working );
+            { Ruckig<6> cold {0.001}; REQUIRE( cold.calculate(inp, tcold) == Result::Working ); }
+            check_parity(thot, tcold);
+        }
+
+        // In-place Step 2 cache invalidation transitions:
+        // Step 2 hit -> new t_profile -> switch limiting_dof -> Phase sync -> failed solve -> repeat
+        {
+            Ruckig<3> hot {0.001};
+            InputParameter<3> inp;
+            inp.max_velocity = {2.0, 2.0, 2.0};
+            inp.max_acceleration = {4.0, 4.0, 4.0};
+            inp.max_jerk = {20.0, 20.0, 20.0};
+            inp.target_position = {1.0, 0.4, 0.2};
+            inp.synchronization = Synchronization::Time;
+            Trajectory<3> thot, tcold;
+
+            auto verify_same = [&](const InputParameter<3>& x) {
+                REQUIRE( hot.calculate(x, thot) == Result::Working );
+                Ruckig<3> cold {0.001};
+                REQUIRE( cold.calculate(x, tcold) == Result::Working );
+                check_parity(thot, tcold);
+            };
+
+            verify_same(inp); // populate axes 1 & 2 Step 2 cache
+            verify_same(inp); // Step 2 hit on axes 1 & 2
+
+            inp.target_position[0] = 1.6; // new t_profile on unchanged axes 1 & 2
+            verify_same(inp);
+
+            inp.target_position[2] = 3.0; // switch limiting_dof from 0 to 2 (axis 0 becomes Step 2)
+            verify_same(inp);
+
+            inp.synchronization = Synchronization::Phase; // Phase sync overwrites work_profiles
+            inp.target_position = {1.0, 0.5, 0.25};
+            verify_same(inp);
+
+            // Switch back to Time sync with same geometry (must not reuse stale pre-Phase Step 2 slot)
+            inp.synchronization = Synchronization::Time;
+            verify_same(inp);
+
+            // Failed solve must leave active trajectory intact and next valid solve bit-exact
+            const double ok_dur = thot.get_duration();
+            InputParameter<3> bad = inp;
+            bad.max_jerk[1] = 0.0;
+            CHECK( hot.calculate(bad, thot) == Result::ErrorZeroLimits );
+            CHECK( thot.get_duration() == ok_dur );
+            verify_same(inp);
+        }
+
+        // DynamicDOFs 14-axis dirty-axis parity (k=0, 1, 2)
+        {
+            constexpr size_t N = 14;
+            Ruckig<DynamicDOFs> hot {N, 0.001};
+            InputParameter<DynamicDOFs> inp {N};
+            for (size_t d = 0; d < N; ++d) {
+                inp.target_position[d] = 0.2 + 0.05 * static_cast<double>(d);
+                inp.max_velocity[d] = 2.0;
+                inp.max_acceleration[d] = 5.0;
+                inp.max_jerk[d] = 25.0;
+            }
+            Trajectory<DynamicDOFs> thot {N}, tcold {N};
+            REQUIRE( hot.calculate(inp, thot) == Result::Working );
+            inp.target_position[3] = 1.7;
+            inp.target_position[11] = -0.9;
+            REQUIRE( hot.calculate(inp, thot) == Result::Working );
+            Ruckig<DynamicDOFs> cold {N, 0.001};
+            REQUIRE( cold.calculate(inp, tcold) == Result::Working );
+            check_parity(thot, tcold);
+        }
+    }
+
+    SUBCASE("advance-vs-update-parity-and-nonmonotonic-hint") {
+        // 6-DoF Continuous & Discrete
+        for (const auto disc : {DurationDiscretization::Continuous, DurationDiscretization::Discrete}) {
+            Ruckig<6> r_adv {0.002};
+            Ruckig<6> r_upd {0.002};
+            InputParameter<6> inp;
+            inp.duration_discretization = disc;
+            for (size_t d = 0; d < 6; ++d) {
+                inp.target_position[d] = 0.3 + 0.12 * static_cast<double>(d);
+                inp.max_velocity[d] = 2.0;
+                inp.max_acceleration[d] = 5.0;
+                inp.max_jerk[d] = 25.0;
+            }
+            OutputParameter<6> o_adv, o_upd;
+            CHECK( r_adv.advance(o_adv) == Result::ErrorInvalidInput );
+            REQUIRE( r_adv.update(inp, o_adv) == Result::Working );
+            REQUIRE( r_upd.update(inp, o_upd) == Result::Working );
+            o_adv.pass_to_input(inp);
+
+            InputParameter<6> inp_upd = inp;
+            for (int k = 0; k < 200; ++k) {
+                const Result ra = r_adv.advance(o_adv);
+                const Result ru = r_upd.update(inp_upd, o_upd);
+                CHECK( ra == ru );
+                CHECK( o_adv.time == o_upd.time );
+                CHECK( o_adv.new_section == o_upd.new_section );
+                CHECK( o_adv.did_section_change == o_upd.did_section_change );
+                for (size_t d = 0; d < 6; ++d) {
+                    CHECK( o_adv.new_position[d] == o_upd.new_position[d] );
+                    CHECK( o_adv.new_velocity[d] == o_upd.new_velocity[d] );
+                    CHECK( o_adv.new_acceleration[d] == o_upd.new_acceleration[d] );
+                }
+                o_upd.pass_to_input(inp_upd);
+                if (ra != Result::Working) break;
+            }
+
+            // Non-monotonic time jump must fall back safely from segment hints
+            o_adv.time = 0.05;
+            REQUIRE( r_adv.advance(o_adv) == Result::Working );
+            std::array<double, 6> ep {}, ev {}, ea {};
+            o_adv.trajectory.at_time(o_adv.time, ep, ev, ea);
+            for (size_t d = 0; d < 6; ++d) {
+                CHECK( o_adv.new_position[d] == ep[d] );
+                CHECK( o_adv.new_velocity[d] == ev[d] );
+                CHECK( o_adv.new_acceleration[d] == ea[d] );
+            }
+
+            r_adv.reset();
+            CHECK( r_adv.advance(o_adv) == Result::ErrorInvalidInput );
+        }
+
+        // DynamicDOFs advance parity
+        {
+            constexpr size_t N = 5;
+            Ruckig<DynamicDOFs> r_adv {N, 0.005};
+            Ruckig<DynamicDOFs> r_upd {N, 0.005};
+            InputParameter<DynamicDOFs> inp {N};
+            for (size_t d = 0; d < N; ++d) {
+                inp.target_position[d] = 0.4 * static_cast<double>(d + 1);
+                inp.max_velocity[d] = 2.0;
+                inp.max_acceleration[d] = 4.0;
+                inp.max_jerk[d] = 20.0;
+            }
+            OutputParameter<DynamicDOFs> o_adv {N}, o_upd {N};
+            REQUIRE( r_adv.update(inp, o_adv) == Result::Working );
+            REQUIRE( r_upd.update(inp, o_upd) == Result::Working );
+            InputParameter<DynamicDOFs> inp_upd = inp;
+            o_upd.pass_to_input(inp_upd);
+            for (int k = 0; k < 40; ++k) {
+                CHECK( r_adv.advance(o_adv) == r_upd.update(inp_upd, o_upd) );
+                CHECK( o_adv.time == o_upd.time );
+                for (size_t d = 0; d < N; ++d) {
+                    CHECK( o_adv.new_position[d] == o_upd.new_position[d] );
+                    CHECK( o_adv.new_velocity[d] == o_upd.new_velocity[d] );
+                }
+                o_upd.pass_to_input(inp_upd);
+            }
+        }
+    }
+
+    SUBCASE("raw-ptr-at-time-and-unified-at-times") {
+        Ruckig<3> otg {0.01};
+        InputParameter<3> inp;
+        Trajectory<3> traj;
+        inp.target_position = {0.5, -0.8, 1.2};
+        inp.max_velocity = {2.0, 2.0, 2.0};
+        inp.max_acceleration = {4.0, 4.0, 4.0};
+        inp.max_jerk = {20.0, 20.0, 20.0};
+        REQUIRE( otg.calculate(inp, traj) == Result::Working );
+
+        const double t_q = 0.37 * traj.get_duration();
+        std::array<double, 3> vp {}, vv {}, va {};
+        traj.at_time(t_q, vp, vv, va);
+
+        constexpr double sentinel = -12345.0;
+        std::array<double, 5> rp, rv, ra;
+        rp.fill(sentinel); rv.fill(sentinel); ra.fill(sentinel);
+
+        // Null pointer & short length must safely no-op without touching sentinels
+        traj.at_time(t_q, nullptr, rv.data(), ra.data(), 3);
+        traj.at_time(t_q, rp.data(), nullptr, ra.data(), 3);
+        traj.at_time(t_q, rp.data(), rv.data(), nullptr, 3);
+        traj.at_time(t_q, rp.data(), rv.data(), ra.data(), 2);
+        CHECK( rp[0] == sentinel );
+        CHECK( rv[0] == sentinel );
+        CHECK( ra[0] == sentinel );
+
+        // Exact length and longer length preserve trailing sentinels and match Vector overload bit-for-bit
+        traj.at_time(t_q, rp.data(), rv.data(), ra.data(), 5);
+        for (size_t d = 0; d < 3; ++d) {
+            CHECK( rp[d] == vp[d] );
+            CHECK( rv[d] == vv[d] );
+            CHECK( ra[d] == va[d] );
+        }
+        CHECK( rp[3] == sentinel );
+        CHECK( rv[4] == sentinel );
+
+        // Unified std::vector at_times matches at_time bit-for-bit
+        const std::vector<double> times {0.0, t_q, traj.get_duration()};
+        std::vector<std::array<double, 3>> ps(3), vs(3), as(3);
+        traj.at_times(times, ps, vs, as);
+        for (size_t i = 0; i < times.size(); ++i) {
+            std::array<double, 3> ep {}, ev {}, ea {};
+            traj.at_time(times[i], ep, ev, ea);
+            CHECK( ps[i] == ep );
+            CHECK( vs[i] == ev );
+            CHECK( as[i] == ea );
         }
     }
 }

@@ -60,12 +60,16 @@ class InputParameter {
 
     template<size_t, template<class, size_t> class, bool> friend class Ruckig;
 
-    template<bool throw_validation_error = true>
+    template<bool throw_validation_error = (RUCKIG_HAS_EXCEPTIONS != 0)>
     bool validate_vector_sizes() const {
-        auto check_size = [&](const auto& vec, const char* name) -> bool {
+        auto check_size = [&](const auto& vec, [[maybe_unused]] const char* name) -> bool {
             if (vector_size(vec) != degrees_of_freedom) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError(std::string("mismatch in degrees of freedom (vector size) of ") + name + ".");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -241,7 +245,7 @@ public:
 #endif
 
     //! Validate the input for trajectory calculation
-    template<bool throw_validation_error = true>
+    template<bool throw_validation_error = (RUCKIG_HAS_EXCEPTIONS != 0)>
     bool validate(bool check_current_state_within_limits = false, bool check_target_state_within_limits = true) const {
         if (!validate_vector_sizes<throw_validation_error>()) {
             return false;
@@ -249,7 +253,11 @@ public:
 
         if (minimum_duration && (!std::isfinite(*minimum_duration) || *minimum_duration < 0.0)) {
             if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                 throw RuckigError("minimum duration " + std::to_string(*minimum_duration) + " should be a finite number larger than or equal to zero.");
+#else
+                static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
             }
             return false;
         }
@@ -257,7 +265,11 @@ public:
             for (const double d : *per_section_minimum_duration) {
                 if (!std::isfinite(d) || d < 0.0) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("per-section minimum duration " + std::to_string(d) + " should be a finite number larger than or equal to zero.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
@@ -272,7 +284,11 @@ public:
             const double jMax = max_jerk[dof];
             if (std::isnan(jMax) || jMax < 0.0) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("maximum jerk limit " + std::to_string(jMax) + " of DoF " + std::to_string(dof) + " should be larger than or equal to zero.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -280,7 +296,11 @@ public:
             const double aMax = max_acceleration[dof];
             if (std::isnan(aMax) || aMax < 0.0) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("maximum acceleration limit " + std::to_string(aMax) + " of DoF " + std::to_string(dof) + " should be larger than or equal to zero.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -288,7 +308,11 @@ public:
             const double aMin = min_acceleration ? min_acceleration.value()[dof] : -max_acceleration[dof];
             if (std::isnan(aMin) || aMin > 0.0) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("minimum acceleration limit " + std::to_string(aMin) + " of DoF " + std::to_string(dof) + " should be smaller than or equal to zero.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -296,14 +320,22 @@ public:
             const double a0 = current_acceleration[dof];
             if (!std::isfinite(a0)) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("current acceleration " + std::to_string(a0) + " of DoF " + std::to_string(dof) + " should be a valid number.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
             const double af = target_acceleration[dof];
             if (!std::isfinite(af)) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("target acceleration " + std::to_string(af) + " of DoF " + std::to_string(dof) + " should be a valid number.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -311,13 +343,21 @@ public:
             if (check_current_state_within_limits) {
                 if (a0 > aMax) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("current acceleration " + std::to_string(a0) + " of DoF " + std::to_string(dof) + " exceeds its maximum acceleration limit " + std::to_string(aMax) + ".");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
                 if (a0 < aMin) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("current acceleration " + std::to_string(a0) + " of DoF " + std::to_string(dof) + " undercuts its minimum acceleration limit " + std::to_string(aMin) + ".");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
@@ -325,13 +365,21 @@ public:
             if (check_target_state_within_limits) {
                 if (af > aMax) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("target acceleration " + std::to_string(af) + " of DoF " + std::to_string(dof) + " exceeds its maximum acceleration limit " + std::to_string(aMax) + ".");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
                 if (af < aMin) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("target acceleration " + std::to_string(af) + " of DoF " + std::to_string(dof) + " undercuts its minimum acceleration limit " + std::to_string(aMin) + ".");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
@@ -340,14 +388,22 @@ public:
             const double v0 = current_velocity[dof];
             if (!std::isfinite(v0)) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("current velocity " + std::to_string(v0) + " of DoF " + std::to_string(dof) + " should be a valid number.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
             const double vf = target_velocity[dof];
             if (!std::isfinite(vf)) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("target velocity " + std::to_string(vf) + " of DoF " + std::to_string(dof) + " should be a valid number.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -356,20 +412,32 @@ public:
             if (control_interface_ == ControlInterface::Velocity) {
                 if (!std::isfinite(aMax)) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("maximum acceleration limit " + std::to_string(aMax) + " of DoF " + std::to_string(dof) + " should be finite for velocity control interface.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
                 if (!std::isfinite(aMin)) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("minimum acceleration limit " + std::to_string(aMin) + " of DoF " + std::to_string(dof) + " should be finite for velocity control interface.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
             } else if (control_interface_ == ControlInterface::Position) {
                 if (std::isinf(aMax) != std::isinf(aMin)) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("acceleration limits of DoF " + std::to_string(dof) + " must both be finite or both be infinite.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
@@ -377,7 +445,11 @@ public:
                 const double p0 = current_position[dof];
                 if (!std::isfinite(p0)) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("current position " + std::to_string(p0) + " of DoF " + std::to_string(dof) + " should be a valid number.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
@@ -385,7 +457,11 @@ public:
                 const double pf = target_position[dof];
                 if (!std::isfinite(pf)) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("target position " + std::to_string(pf) + " of DoF " + std::to_string(dof) + " should be a valid number.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
@@ -393,7 +469,11 @@ public:
                 const double vMax = max_velocity[dof];
                 if (std::isnan(vMax) || vMax < 0.0) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("maximum velocity limit " + std::to_string(vMax) + " of DoF " + std::to_string(dof) + " should be larger than or equal to zero.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
@@ -401,19 +481,31 @@ public:
                 const double vMin = min_velocity ? min_velocity.value()[dof] : -max_velocity[dof];
                 if (std::isnan(vMin) || vMin > 0.0) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("minimum velocity limit " + std::to_string(vMin) + " of DoF " + std::to_string(dof) + " should be smaller than or equal to zero.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
                 if (std::isinf(vMax) != std::isinf(vMin)) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("velocity limits of DoF " + std::to_string(dof) + " must both be finite or both be infinite.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
                 if (std::isinf(aMax) && std::isinf(jMax) && (!std::isfinite(vMax) || !std::isfinite(vMin))) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("velocity limits of DoF " + std::to_string(dof) + " should be finite for first-order position control interface.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }
@@ -421,13 +513,21 @@ public:
                 if (check_current_state_within_limits) {
                     if (v0 > vMax) {
                         if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("current velocity " + std::to_string(v0) + " of DoF " + std::to_string(dof) + " exceeds its maximum velocity limit " + std::to_string(vMax) + ".");
+#else
+                            static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                         }
                         return false;
                     }
                     if (v0 < vMin) {
                         if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("current velocity " + std::to_string(v0) + " of DoF " + std::to_string(dof) + " undercuts its minimum velocity limit " + std::to_string(vMin) + ".");
+#else
+                            static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                         }
                         return false;
                     }
@@ -435,13 +535,21 @@ public:
                 if (check_target_state_within_limits) {
                     if (vf > vMax) {
                         if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("target velocity " + std::to_string(vf) + " of DoF " + std::to_string(dof) + " exceeds its maximum velocity limit " + std::to_string(vMax) + ".");
+#else
+                            static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                         }
                         return false;
                     }
                     if (vf < vMin) {
                         if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("target velocity " + std::to_string(vf) + " of DoF " + std::to_string(dof) + " undercuts its minimum velocity limit " + std::to_string(vMin) + ".");
+#else
+                            static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                         }
                         return false;
                     }
@@ -450,13 +558,21 @@ public:
                 if (check_current_state_within_limits) {
                     if (a0 > 0 && jMax > 0 && v_at_a_zero(v0, a0, jMax) > vMax) {
                         if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("DoF " + std::to_string(dof) + " will inevitably reach a velocity " + std::to_string(v_at_a_zero(v0, a0, jMax)) + " from the current kinematic state that will exceed its maximum velocity limit " + std::to_string(vMax) + ".");
+#else
+                            static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                         }
                         return false;
                     }
                     if (a0 < 0 && jMax > 0 && v_at_a_zero(v0, a0, -jMax) < vMin) {
                         if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("DoF " + std::to_string(dof) + " will inevitably reach a velocity " + std::to_string(v_at_a_zero(v0, a0, -jMax)) + " from the current kinematic state that will undercut its minimum velocity limit " + std::to_string(vMin) + ".");
+#else
+                            static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                         }
                         return false;
                     }
@@ -464,13 +580,21 @@ public:
                 if (check_target_state_within_limits) {
                     if (af < 0 && jMax > 0 && v_at_a_zero(vf, af, jMax) > vMax) {
                         if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("DoF " + std::to_string(dof) + " will inevitably have reached a velocity " + std::to_string(v_at_a_zero(vf, af, jMax)) + " from the target kinematic state that will exceed its maximum velocity limit " + std::to_string(vMax) + ".");
+#else
+                            static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                         }
                         return false;
                     }
                     if (af > 0 && jMax > 0 && v_at_a_zero(vf, af, -jMax) < vMin) {
                         if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("DoF " + std::to_string(dof) + " will inevitably have reached a velocity " + std::to_string(v_at_a_zero(vf, af, -jMax)) + " from the target kinematic state that will undercut its minimum velocity limit " + std::to_string(vMin) + ".");
+#else
+                            static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                         }
                         return false;
                     }
@@ -481,14 +605,22 @@ public:
         if (!intermediate_positions.empty() && control_interface == ControlInterface::Position) {
             if (minimum_duration || duration_discretization != DurationDiscretization::Continuous) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("Intermediate position can not be used together with a global minimum or discrete duration.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
 
             if (per_dof_control_interface || per_dof_synchronization) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("Intermediate positions can only be used together with the position control interface and a global synchronization.");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -500,7 +632,11 @@ public:
                 const double jMax = max_jerk[dof];
                 if (std::isinf(jMax)) {
                     if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                         throw RuckigError("infinite jerk limit of DoF " + std::to_string(dof) + " is currently not supported with intermediate positions.");
+#else
+                        static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                     }
                     return false;
                 }

@@ -446,13 +446,13 @@ inline double poly_eval(const std::array<double, N>& p, double x) {
     if (std::abs(x) < DBL_EPSILON) {
         retVal = p[N - 1];
     } else if (x == 1.0) {
-        for (int i = N - 1; i >= 0; i--) {
+        for (size_t i = N; i-- > 0;) {
             retVal += p[i];
         }
     } else {
         double xn = 1.0;
 
-        for (int i = N - 1; i >= 0; i--) {
+        for (size_t i = N; i-- > 0;) {
             retVal += p[i] * xn;
             xn *= x;
         }
@@ -466,7 +466,7 @@ template<size_t N>
 inline std::array<double, N-1> poly_derivative(const std::array<double, N>& coeffs) {
     std::array<double, N-1> deriv;
     for (size_t i = 0; i < N - 1; ++i) {
-        deriv[i] = (N - 1 - i) * coeffs[i];
+        deriv[i] = static_cast<double>(N - 1 - i) * coeffs[i];
     }
     return deriv;
 }
@@ -476,7 +476,7 @@ inline std::array<double, N-1> poly_monic_derivative(const std::array<double, N>
     std::array<double, N-1> deriv;
     deriv[0] = 1.0;
     for (size_t i = 1; i < N - 1; ++i) {
-        deriv[i] = (N - 1 - i) * monic_coeffs[i] / (N - 1);
+        deriv[i] = static_cast<double>(N - 1 - i) * monic_coeffs[i] / static_cast<double>(N - 1);
     }
     return deriv;
 }

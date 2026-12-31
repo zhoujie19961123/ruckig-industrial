@@ -5,8 +5,8 @@ readme = "README.md"
 description = "Instantaneous Motion Generation for Robots and Machines."
 keywords = ["robotics", "trajectory", "real-time", "jerk-constrained", "time-optimal"]
 categories = ["science", "science::robotics"]
-homepage = "https://ruckig.com"
-repository = "https://github.com/pantor/ruckig"
+homepage = "https://github.com/zhoujie19961123/ruckig-industrial"
+repository = "https://github.com/zhoujie19961123/ruckig-industrial"
 documentation = "https://docs.ruckig.com"
 license = "MIT"
 edition = "2021"
@@ -28,6 +28,10 @@ path = "examples/02_position_offline.rs"
 [[example]]
 name = "05_velocity"
 path = "examples/05_velocity.rs"
+
+[features]
+default = []
+cloud = []
 
 [dependencies]
 cxx = "1.0"

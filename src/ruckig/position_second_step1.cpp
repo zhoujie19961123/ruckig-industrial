@@ -46,9 +46,11 @@ void PositionSecondOrderStep1::time_none(ProfileIter& profile, double vMax, doub
     if (aMax == aMin) {
         return;
     }
-    double h1 = (aMax*vf*vf - aMin*v0*v0 - 2*aMax*aMin*pd)/(aMax - aMin);
-    if (h1 >= 0.0) {
-        h1 = std::sqrt(h1);
+    const double h1_sq = (aMax*vf*vf - aMin*v0*v0 - 2*aMax*aMin*pd)/(aMax - aMin);
+    const double h1_ref = (std::abs(aMax)*vf*vf + std::abs(aMin)*v0*v0 + 2*std::abs(aMax*aMin*pd))/std::abs(aMax - aMin);
+    const double h1_tol = 16.0 * DBL_EPSILON * h1_ref;
+    if (h1_sq >= -h1_tol) {
+        const double h1 = std::sqrt(h1_sq > 0.0 ? h1_sq : 0.0);
         constexpr double v_eps {1e-12};
         const double t_ref0 = std::max(std::abs(v0 / aMax), std::abs(h1 / aMax));
         const double t_ref2 = std::max(std::abs(vf / aMin), std::abs(h1 / aMin));

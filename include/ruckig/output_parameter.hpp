@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <type_traits>
 
+#include <ruckig/input_parameter.hpp>
 #include <ruckig/trajectory.hpp>
 #include <ruckig/utils.hpp>
 

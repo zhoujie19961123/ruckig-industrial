@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -66,6 +67,11 @@ class Trajectory {
     //! Calculates the base values to then integrate from
     template<typename Func>
     void state_to_integrate_from(double time, size_t& new_section, Func&& set_integrate) const {
+        state_to_integrate_from_impl(time, new_section, nullptr, 0, std::forward<Func>(set_integrate));
+    }
+
+    template<typename Func>
+    void state_to_integrate_from_impl(double time, size_t& new_section, uint8_t* seg_hints, size_t hint_len, Func&& set_integrate) const {
         if (std::isnan(time)) {
             new_section = 0;
             const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -148,8 +154,19 @@ class Trajectory {
                 continue;
             }
 
-            const auto index_dof_ptr = std::upper_bound(p.t_sum.begin(), p.t_sum.end(), t_diff_dof);
-            const size_t index_dof = std::min(static_cast<size_t>(std::distance(p.t_sum.begin(), index_dof_ptr)), p.t_sum.size() - 1);
+            size_t index_dof = 0;
+            if (seg_hints && dof < hint_len) {
+                const size_t h = static_cast<size_t>(seg_hints[dof]);
+                if (h < 7 && (h == 0 || t_diff_dof >= p.t_sum[h - 1])) {
+                    index_dof = h;
+                }
+            }
+            while (index_dof < 6 && t_diff_dof >= p.t_sum[index_dof]) {
+                ++index_dof;
+            }
+            if (seg_hints && dof < hint_len) {
+                seg_hints[dof] = static_cast<uint8_t>(index_dof);
+            }
 
             if (index_dof > 0) {
                 t_diff_dof -= p.t_sum[index_dof - 1];
@@ -195,18 +212,39 @@ public:
 
     //! Get the kinematic state, the jerk, and the section at a given time
     void at_time(double time, Vector<double>& new_position, Vector<double>& new_velocity, Vector<double>& new_acceleration, Vector<double>& new_jerk, size_t& new_section) const {
+        at_time_with_hint(time, new_position, new_velocity, new_acceleration, new_jerk, new_section, nullptr, 0);
+    }
+
+    //! Get the kinematic state, the jerk, and the section at a given time with optional per-DoF segment hints
+    void at_time_with_hint(double time, Vector<double>& new_position, Vector<double>& new_velocity, Vector<double>& new_acceleration, Vector<double>& new_jerk, size_t& new_section, uint8_t* seg_hints, size_t hint_len) const {
         if constexpr (DOFs == 0) {
             if (degrees_of_freedom != static_cast<size_t>(new_position.size())
                 || degrees_of_freedom != static_cast<size_t>(new_velocity.size())
                 || degrees_of_freedom != static_cast<size_t>(new_acceleration.size())
                 || degrees_of_freedom != static_cast<size_t>(new_jerk.size())) {
+#if RUCKIG_HAS_EXCEPTIONS
                 throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                return;
+#endif
             }
         }
 
-        state_to_integrate_from(time, new_section, [&](size_t dof, double t, double p, double v, double a, double j) {
+        state_to_integrate_from_impl(time, new_section, seg_hints, hint_len, [&](size_t dof, double t, double p, double v, double a, double j) {
             std::tie(new_position[dof], new_velocity[dof], new_acceleration[dof]) = integrate(t, p, v, a, j);
             new_jerk[dof] = j;
+        });
+    }
+
+    //! Get the kinematic state at a given time into raw contiguous buffers (zero allocation)
+    void at_time(double time, double* new_position, double* new_velocity, double* new_acceleration, size_t len) const {
+        if (!new_position || !new_velocity || !new_acceleration || len < degrees_of_freedom) {
+            return;
+        }
+
+        size_t new_section;
+        state_to_integrate_from(time, new_section, [&](size_t dof, double t, double p, double v, double a, double j) {
+            std::tie(new_position[dof], new_velocity[dof], new_acceleration[dof]) = integrate(t, p, v, a, j);
         });
     }
 
@@ -217,7 +255,11 @@ public:
             if (degrees_of_freedom != static_cast<size_t>(new_position.size())
                 || degrees_of_freedom != static_cast<size_t>(new_velocity.size())
                 || degrees_of_freedom != static_cast<size_t>(new_acceleration.size())) {
+#if RUCKIG_HAS_EXCEPTIONS
                 throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                return;
+#endif
             }
         }
 
@@ -231,7 +273,11 @@ public:
     void at_time(double time, Vector<double>& new_position) const {
         if constexpr (DOFs == 0) {
             if (degrees_of_freedom != static_cast<size_t>(new_position.size())) {
+#if RUCKIG_HAS_EXCEPTIONS
                 throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                return;
+#endif
             }
         }
 
@@ -270,16 +316,24 @@ public:
 
     //! Get the kinematic state at multiple times
     //! The Python wrapper takes `times` as an argument, and returns `positions`, `velocities`, and `accelerations` instead.
-    void at_times(const Container<double>& times, Container<CustomVector<double, DOFs>>& positions, Container<CustomVector<double, DOFs>>& velocities, Container<CustomVector<double, DOFs>>& accelerations) const {
+    void at_times(const std::vector<double>& times, std::vector<CustomVector<double, DOFs>>& positions, std::vector<CustomVector<double, DOFs>>& velocities, std::vector<CustomVector<double, DOFs>>& accelerations) const {
         if (positions.size() != times.size() || velocities.size() != times.size() || accelerations.size() != times.size()) {
+#if RUCKIG_HAS_EXCEPTIONS
             throw RuckigError("mismatch in number of times (vector size).");
+#else
+            return;
+#endif
         }
         if constexpr (DOFs == 0) {
             for (size_t i = 0; i < times.size(); ++i) {
                 if (degrees_of_freedom != static_cast<size_t>(positions[i].size())
                     || degrees_of_freedom != static_cast<size_t>(velocities[i].size())
                     || degrees_of_freedom != static_cast<size_t>(accelerations[i].size())) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                    return;
+#endif
                 }
             }
         }
@@ -316,7 +370,11 @@ public:
     void get_position_extrema(CustomVector<Bound, DOFs>& position_extrema) const {
         if constexpr (DOFs == 0) {
             if (degrees_of_freedom != static_cast<size_t>(position_extrema.size())) {
+#if RUCKIG_HAS_EXCEPTIONS
                 throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                return;
+#endif
             }
         }
 

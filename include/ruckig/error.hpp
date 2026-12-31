@@ -4,6 +4,14 @@
 #include <stdexcept>
 #include <string>
 
+#ifndef RUCKIG_HAS_EXCEPTIONS
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#define RUCKIG_HAS_EXCEPTIONS 1
+#else
+#define RUCKIG_HAS_EXCEPTIONS 0
+#endif
+#endif
+
 
 namespace ruckig {
 

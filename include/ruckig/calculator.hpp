@@ -51,6 +51,11 @@ public:
     explicit Calculator(size_t dofs): target_calculator(TargetCalculator<DOFs, CustomVector>(dofs)) { }
 #endif
 
+    //! Reset the calculator state (e.g. cached incremental Step 1/Step 2 data)
+    void reset() {
+        target_calculator.reset();
+    }
+
     //! Calculate the time-optimal waypoint-based trajectory
     template<bool throw_error>
     Result calculate(const InputParameter<DOFs, CustomVector>& input, Trajectory<DOFs, CustomVector>& trajectory, double delta_time, bool& was_interrupted) {

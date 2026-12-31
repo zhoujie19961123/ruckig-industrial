@@ -44,9 +44,11 @@ void VelocityThirdOrderStep1::time_acc0(ProfileIter& profile, double aMax, doubl
 }
 
 void VelocityThirdOrderStep1::time_none(ProfileIter& profile, double aMax, double aMin, double jMax, bool return_after_found) const {
-    double h1 = (a0*a0 + af*af)/2 + jMax*vd;
-    if (h1 >= 0.0) {
-        h1 = std::sqrt(h1);
+    const double h1_sq = (a0*a0 + af*af)/2 + jMax*vd;
+    const double h1_ref = (a0*a0 + af*af)/2 + std::abs(jMax*vd);
+    const double h1_tol = 16.0 * DBL_EPSILON * h1_ref;
+    if (h1_sq >= -h1_tol) {
+        const double h1 = std::sqrt(h1_sq > 0.0 ? h1_sq : 0.0);
         const double t_ref = std::max({std::abs(a0 / jMax), std::abs(af / jMax), std::abs(h1 / jMax)});
 
         // Solution 1

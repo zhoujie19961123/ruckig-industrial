@@ -563,8 +563,8 @@ public:
         if (valid_profile_counter == 5) {
             idx_min = choose_count5_min_idx<N>(valid_profiles);
         } else {
-            const auto idx_min_it = std::min_element(valid_profiles.cbegin(), valid_profiles.cbegin() + valid_profile_counter, [](const Profile& a, const Profile& b) { return a.t_sum.back() < b.t_sum.back(); });
-            idx_min = std::distance(valid_profiles.cbegin(), idx_min_it);
+            const auto idx_min_it = std::min_element(valid_profiles.cbegin(), valid_profiles.cbegin() + static_cast<std::ptrdiff_t>(valid_profile_counter), [](const Profile& a, const Profile& b) { return a.t_sum.back() < b.t_sum.back(); });
+            idx_min = static_cast<size_t>(std::distance(valid_profiles.cbegin(), idx_min_it));
         }
 
         block.set_min_profile(valid_profiles[idx_min]);

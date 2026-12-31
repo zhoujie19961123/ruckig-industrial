@@ -43,15 +43,7 @@ std::unique_ptr<Trajectory> traj_new(size_t dofs, size_t waypoints) {
 size_t traj_get_dofs(const Trajectory& traj) { return traj.degrees_of_freedom; }
 double traj_get_duration(const Trajectory& traj) { return traj.get_duration(); }
 void traj_at_time(const Trajectory& traj, double time, double* pos, double* vel, double* acc, size_t len) {
-    if (!pos || !vel || !acc || len < traj.degrees_of_freedom) {
-        return;
-    }
-    const size_t dofs = traj.degrees_of_freedom;
-    std::vector<double> p(dofs), v(dofs), a(dofs);
-    traj.at_time(time, p, v, a);
-    std::copy(p.begin(), p.end(), pos);
-    std::copy(v.begin(), v.end(), vel);
-    std::copy(a.begin(), a.end(), acc);
+    traj.at_time(time, pos, vel, acc, len);
 }
 
 // InputParameter
@@ -98,6 +90,13 @@ void input_set_min_position(InputParameter& input, const double* data, size_t le
 const std::vector<double>& input_get_min_position(const InputParameter& input) { return input.min_position; }
 void input_clear_intermediate_positions(InputParameter& input) { input.intermediate_positions.clear(); }
 void input_reserve_intermediate_positions(InputParameter& input, size_t count) { input.intermediate_positions.reserve(count); }
+void input_resize_intermediate_positions(InputParameter& input, size_t count) { input.intermediate_positions.resize(count); }
+void input_set_intermediate_position(InputParameter& input, size_t index, const double* data, size_t len) {
+    if (index >= input.intermediate_positions.size()) {
+        return;
+    }
+    assign_vec(input.intermediate_positions[index], data, len);
+}
 void input_push_intermediate_position(InputParameter& input, const double* data, size_t len) {
     input.intermediate_positions.push_back(to_vec(data, len));
 }

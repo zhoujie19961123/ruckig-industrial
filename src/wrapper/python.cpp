@@ -75,15 +75,25 @@ limited by velocity, acceleration, and jerk constraints.";
             traj.get_position_extrema(extrema);
             return extrema;
         })
-        .def("at_time", [](const Trajectory<>& traj, double time, bool return_section=false) {
-            std::vector<double> new_position(traj.degrees_of_freedom), new_velocity(traj.degrees_of_freedom), new_acceleration(traj.degrees_of_freedom), new_jerk(traj.degrees_of_freedom);
-            size_t new_section;
-            traj.at_time(time, new_position, new_velocity, new_acceleration, new_jerk, new_section);
-            if (return_section) {
-                return nb::make_tuple(new_position, new_velocity, new_acceleration, new_section);
+        .def("at_time", [](const Trajectory<>& traj, double time, bool return_section=false, bool return_jerk=false) -> nb::tuple {
+            std::vector<double> new_position(traj.degrees_of_freedom), new_velocity(traj.degrees_of_freedom), new_acceleration(traj.degrees_of_freedom);
+            size_t new_section = 0;
+            if (return_jerk) {
+                std::vector<double> new_jerk(traj.degrees_of_freedom);
+                traj.at_time(time, new_position, new_velocity, new_acceleration, new_jerk, new_section);
+                if (return_section) {
+                    return nb::make_tuple(std::move(new_position), std::move(new_velocity), std::move(new_acceleration), std::move(new_jerk), new_section);
+                }
+                return nb::make_tuple(std::move(new_position), std::move(new_velocity), std::move(new_acceleration), std::move(new_jerk));
             }
-            return nb::make_tuple(new_position, new_velocity, new_acceleration);
-        }, "time"_a, "return_section"_a=false)
+            if (return_section) {
+                std::vector<double> new_jerk(traj.degrees_of_freedom);
+                traj.at_time(time, new_position, new_velocity, new_acceleration, new_jerk, new_section);
+                return nb::make_tuple(std::move(new_position), std::move(new_velocity), std::move(new_acceleration), new_section);
+            }
+            traj.at_time(time, new_position, new_velocity, new_acceleration);
+            return nb::make_tuple(std::move(new_position), std::move(new_velocity), std::move(new_acceleration));
+        }, "time"_a, "return_section"_a=false, "return_jerk"_a=false)
         .def("at_times", [](const Trajectory<>& traj, std::vector<double> times) {
             std::vector<std::vector<double>> new_positions(times.size(), std::vector<double>(traj.degrees_of_freedom)), new_velocity(times.size(), std::vector<double>(traj.degrees_of_freedom)), new_acceleration(times.size(), std::vector<double>(traj.degrees_of_freedom));
             traj.at_times(times, new_positions, new_velocity, new_acceleration);

@@ -15,6 +15,9 @@
 #include <nlohmann/json.hpp>
 
 #include <ruckig/error.hpp>
+#if !RUCKIG_HAS_EXCEPTIONS
+#error "WITH_CLOUD_CLIENT requires C++ exceptions"
+#endif
 #include <ruckig/input_parameter.hpp>
 #include <ruckig/profile.hpp>
 #include <ruckig/trajectory.hpp>

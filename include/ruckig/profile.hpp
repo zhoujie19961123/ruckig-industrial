@@ -189,13 +189,14 @@ public:
             return false;
         }
 
-        t_sum[0] = t[0];
+        std::array<double, 7> lt_sum;
+        lt_sum[0] = t[0];
         for (size_t i = 0; i < 6; ++i) {
-            if (t[i+1] < 0) {
+            const double ti = t[i+1];
+            if (ti < 0) {
                 return false;
             }
-
-            t_sum[i+1] = t_sum[i] + t[i+1];
+            lt_sum[i+1] = lt_sum[i] + ti;
         }
 
         if constexpr (limits == ReachedLimits::ACC0_ACC1_VEL || limits == ReachedLimits::ACC0_VEL || limits == ReachedLimits::ACC1_VEL || limits == ReachedLimits::VEL) {
@@ -216,60 +217,93 @@ public:
             }
         }
 
-        if (t_sum.back() > t_max) { // For numerical reasons, is that needed?
+        if (lt_sum[6] > t_max) { // For numerical reasons, is that needed?
             return false;
         }
 
+        std::array<double, 7> lj;
         if constexpr (control_signs == ControlSigns::UDDU) {
-            j = {(t[0] > 0 ? jf : 0), 0, (t[2] > 0 ? -jf : 0), 0, (t[4] > 0 ? -jf : 0), 0, (t[6] > 0 ? jf : 0)};
+            lj = {(t[0] > 0 ? jf : 0), 0, (t[2] > 0 ? -jf : 0), 0, (t[4] > 0 ? -jf : 0), 0, (t[6] > 0 ? jf : 0)};
         } else {
-            j = {(t[0] > 0 ? jf : 0), 0, (t[2] > 0 ? -jf : 0), 0, (t[4] > 0 ? jf : 0), 0, (t[6] > 0 ? -jf : 0)};
+            lj = {(t[0] > 0 ? jf : 0), 0, (t[2] > 0 ? -jf : 0), 0, (t[4] > 0 ? jf : 0), 0, (t[6] > 0 ? -jf : 0)};
         }
 
-        direction = (vMax > vMin || (vMax == vMin && (aMax > aMin || (aMax == aMin && jf > 0)))) ? Profile::Direction::UP : Profile::Direction::DOWN;
-        const double vUpp = std::max(vMax, vMin);
-        const double vLow = std::min(vMax, vMin);
-        const double vUppLim = vUpp + scaled_tol(v_eps, vUpp);
-        const double vLowLim = vLow - scaled_tol(v_eps, vLow);
-        const double j_env = std::abs(jMax_env);
-        const double v_init_max = (a[0] > 0.0 && j_env > 0.0) ? (v[0] + (a[0] * a[0]) / (2.0 * j_env)) : v[0];
-        const double v_init_min = (a[0] < 0.0 && j_env > 0.0) ? (v[0] - (a[0] * a[0]) / (2.0 * j_env)) : v[0];
-        const double vUpp01 = std::max(vUpp, v_init_max);
-        const double vLow01 = std::min(vLow, v_init_min);
-        const double vUppLim_01 = vUpp01 + scaled_tol(v_eps, vUpp01);
-        const double vLowLim_01 = vLow01 - scaled_tol(v_eps, vLow01);
+        std::array<double, 8> la, lv, lp;
+        la[0] = a[0];
+        lv[0] = v[0];
+        lp[0] = p[0];
 
         for (size_t i = 0; i < 7; ++i) {
-            a[i+1] = a[i] + t[i] * j[i];
-            v[i+1] = v[i] + t[i] * (a[i] + t[i] * j[i] / 2);
-            p[i+1] = p[i] + t[i] * (v[i] + t[i] * (a[i] / 2 + t[i] * j[i] / 6));
+            const double ti = t[i];
+            const double ji = lj[i];
+            const double ai = la[i];
+            const double vi = lv[i];
+            la[i+1] = ai + ti * ji;
+            lv[i+1] = vi + ti * (ai + ti * ji / 2);
+            lp[i+1] = lp[i] + ti * (vi + ti * (ai / 2 + ti * ji / 6));
 
             if constexpr (limits == ReachedLimits::ACC0_ACC1_VEL || limits == ReachedLimits::ACC0_ACC1 || limits == ReachedLimits::ACC0_VEL || limits == ReachedLimits::ACC1_VEL || limits == ReachedLimits::VEL) {
                 if (i == 2) {
-                    a[3] = 0.0;
+                    la[3] = 0.0;
                 }
             }
 
             if constexpr (set_limits) {
                 if constexpr (limits == ReachedLimits::ACC1) {
                     if (i == 2) {
-                        a[3] = aMin;
+                        la[3] = aMin;
                     }
                 }
 
                 if constexpr (limits == ReachedLimits::ACC0_ACC1) {
                     if (i == 0) {
-                        a[1] = aMax;
+                        la[1] = aMax;
                     }
 
                     if (i == 4) {
-                        a[5] = aMin;
+                        la[5] = aMin;
                     }
                 }
             }
+        }
 
-            if (a[i+1] * a[i] < 0.0 && j[i] != 0.0) {
-                const double v_a_zero = v[i] + 0.5 * a[i] * (-a[i] / j[i]);
+        // Reject endpoint mismatches before computing envelope tolerances and zero-crossing checks
+        if (!(std::abs(lp[7] - pf) < p_precision && std::abs(lv[7] - vf) < v_precision && std::abs(la[7] - af) < a_precision)) {
+            return false;
+        }
+
+        const double aHi = std::max(aMax, aMin);
+        const double aLo = std::min(aMax, aMin);
+        const double aUppLim = aHi + scaled_tol(a_eps, aHi);
+        const double aLowLim = aLo - scaled_tol(a_eps, aLo);
+        if (!(la[1] >= aLowLim && la[3] >= aLowLim && la[5] >= aLowLim
+            && la[1] <= aUppLim && la[3] <= aUppLim && la[5] <= aUppLim)) {
+            return false;
+        }
+
+        const double vUpp = std::max(vMax, vMin);
+        const double vLow = std::min(vMax, vMin);
+        const double vUppLim = vUpp + scaled_tol(v_eps, vUpp);
+        const double vLowLim = vLow - scaled_tol(v_eps, vLow);
+        const double j_env = std::abs(jMax_env);
+        const double v_init_max = (la[0] > 0.0 && j_env > 0.0) ? (lv[0] + (la[0] * la[0]) / (2.0 * j_env)) : lv[0];
+        const double v_init_min = (la[0] < 0.0 && j_env > 0.0) ? (lv[0] - (la[0] * la[0]) / (2.0 * j_env)) : lv[0];
+        const double vUpp01 = std::max(vUpp, v_init_max);
+        const double vLow01 = std::min(vLow, v_init_min);
+        const double vUppLim_01 = vUpp01 + scaled_tol(v_eps, vUpp01);
+        const double vLowLim_01 = vLow01 - scaled_tol(v_eps, vLow01);
+
+        // Velocity limit in segments 0..1 is bounded by the physical initial-state overshoot envelope
+        if (!(lv[1] <= vUppLim_01 && lv[2] <= vUppLim_01
+            && lv[1] >= vLowLim_01 && lv[2] >= vLowLim_01
+            && lv[3] <= vUppLim && lv[4] <= vUppLim && lv[5] <= vUppLim && lv[6] <= vUppLim
+            && lv[3] >= vLowLim && lv[4] >= vLowLim && lv[5] >= vLowLim && lv[6] >= vLowLim)) {
+            return false;
+        }
+
+        for (size_t i = 0; i < 7; ++i) {
+            if (la[i+1] * la[i] < 0.0 && lj[i] != 0.0) {
+                const double v_a_zero = lv[i] + 0.5 * la[i] * (-la[i] / lj[i]);
                 if (i > 1) {
                     if (v_a_zero > vUppLim || v_a_zero < vLowLim) {
                         return false;
@@ -282,23 +316,15 @@ public:
             }
         }
 
+        t_sum = lt_sum;
+        j = lj;
+        a = la;
+        v = lv;
+        p = lp;
         this->control_signs = control_signs;
         this->limits = limits;
-
-        const double aHi = std::max(aMax, aMin);
-        const double aLo = std::min(aMax, aMin);
-        const double aUppLim = aHi + scaled_tol(a_eps, aHi);
-        const double aLowLim = aLo - scaled_tol(a_eps, aLo);
-
-        // Velocity limit in segments 0..1 is bounded by the physical initial-state overshoot envelope
-        // std::cout << std::setprecision(16) << "target: " << std::abs(p.back() - pf) << " " << std::abs(v.back() - vf) << " " << std::abs(a.back() - af) << " T: " << t_sum.back() << " " << to_string() << std::endl;
-        return std::abs(p.back() - pf) < p_precision && std::abs(v.back() - vf) < v_precision && std::abs(a.back() - af) < a_precision
-            && a[1] >= aLowLim && a[3] >= aLowLim && a[5] >= aLowLim
-            && a[1] <= aUppLim && a[3] <= aUppLim && a[5] <= aUppLim
-            && v[1] <= vUppLim_01 && v[2] <= vUppLim_01
-            && v[1] >= vLowLim_01 && v[2] >= vLowLim_01
-            && v[3] <= vUppLim && v[4] <= vUppLim && v[5] <= vUppLim && v[6] <= vUppLim
-            && v[3] >= vLowLim && v[4] >= vLowLim && v[5] >= vLowLim && v[6] >= vLowLim;
+        direction = (vMax > vMin || (vMax == vMin && (aMax > aMin || (aMax == aMin && jf > 0)))) ? Profile::Direction::UP : Profile::Direction::DOWN;
+        return true;
     }
 
     template<ControlSigns control_signs, ReachedLimits limits, bool set_limits = false>

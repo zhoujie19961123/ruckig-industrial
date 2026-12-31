@@ -19,8 +19,8 @@ requires-python = ">=3.9"
 [project.urls]
 Homepage = "https://ruckig.com"
 Documentation = "https://docs.ruckig.com"
-Repository = "https://github.com/pantor/ruckig.git"
-Issues = "https://github.com/pantor/ruckig/issues"
+Repository = "https://github.com/zhoujie19961123/ruckig-industrial"
+Issues = "https://github.com/zhoujie19961123/ruckig-industrial/issues"
 
 
 [build-system]
@@ -34,6 +34,7 @@ sdist.exclude = [".github"]
 
 [tool.scikit-build.cmake.define]
 BUILD_PYTHON_MODULE = "ON"
+BUILD_CLOUD_CLIENT = "OFF"
 BUILD_SHARED_LIBS = "OFF"
 CMAKE_POSITION_INDEPENDENT_CODE = "ON"
 

@@ -1,6 +1,9 @@
 #include <httplib/httplib.h>
 
 #include <ruckig/calculator_cloud.hpp>
+#if !RUCKIG_HAS_EXCEPTIONS
+#error "WITH_CLOUD_CLIENT requires C++ exceptions"
+#endif
 
 
 namespace ruckig {

@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        cmake_flags: ["", " -DBUILD_CLOUD_CLIENT=OFF "]
+        cmake_flags: ["", " -DBUILD_CLOUD_CLIENT=ON -DBUILD_SHARED_LIBS=ON "]
 
     steps:
     - uses: actions/checkout@v7

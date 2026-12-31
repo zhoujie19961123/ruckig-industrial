@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -17,6 +18,10 @@
 #include <ruckig/input_parameter.hpp>
 #include <ruckig/output_parameter.hpp>
 #include <ruckig/trajectory.hpp>
+
+#ifndef RUCKIG_ENABLE_TIMING
+#define RUCKIG_ENABLE_TIMING 1
+#endif
 
 
 namespace ruckig {
@@ -35,6 +40,63 @@ class Ruckig {
     double tracked_delta_time {0.0};
     double tracked_output_time {0.0};
     bool time_tracking_active {false};
+
+    //! Per-DoF segment hint for fast monotonic trajectory sampling
+    StandardVector<uint8_t, DOFs> segment_hints {};
+
+    void reset_segment_hints() {
+        std::fill(segment_hints.begin(), segment_hints.end(), static_cast<uint8_t>(0));
+    }
+
+    Result step_output(OutputParameter<DOFs, CustomVector>& output, Result active_result) {
+        if (!std::isfinite(output.time)) {
+            if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
+                throw RuckigError("output time parameter " + std::to_string(output.time) + " should be a finite number.");
+#else
+                static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
+            }
+            return Result::ErrorInvalidInput;
+        }
+
+        const size_t old_section = output.new_section;
+        if (time_tracking_active && output.time == tracked_output_time && delta_time == tracked_delta_time) {
+            ++time_step_count;
+            output.time = static_cast<double>(time_step_count) * delta_time;
+            tracked_output_time = output.time;
+        } else {
+            time_tracking_active = false;
+            output.time += delta_time;
+        }
+
+        const double dur = output.trajectory.get_duration();
+        bool is_finished = false;
+        if (current_input.duration_discretization == DurationDiscretization::Discrete) {
+            const double n_steps = (dur > 0.0) ? std::round(dur / delta_time) : 0.0;
+            const double finished_tol = std::min(
+                std::max(4.0, n_steps) * std::numeric_limits<double>::epsilon() * std::max(1.0, dur),
+                1e-3 * delta_time
+            );
+            is_finished = (output.time >= dur - finished_tol);
+            if (is_finished && std::abs(output.time - dur) <= finished_tol) {
+                output.time = dur;
+            }
+        } else {
+            is_finished = (output.time >= dur);
+        }
+
+        output.trajectory.at_time_with_hint(output.time, output.new_position, output.new_velocity, output.new_acceleration, output.new_jerk, output.new_section, segment_hints.data(), segment_hints.size());
+        output.did_section_change = (output.new_section > old_section);  // Report only forward section changes
+
+        output.pass_to_input(current_input);
+
+        if (is_finished) {
+            return Result::Finished;
+        }
+
+        return active_result;
+    }
 
 public:
     //! Calculator for new trajectories
@@ -80,6 +142,7 @@ public:
     template<size_t D = DOFs, typename std::enable_if<(D == 0), int>::type = 0>
     explicit Ruckig(size_t dofs):
         current_input(InputParameter<DOFs, CustomVector>(dofs)),
+        segment_hints(dofs, static_cast<uint8_t>(0)),
         calculator(Calculator<DOFs, CustomVector>(dofs)),
         max_number_of_waypoints(0),
         degrees_of_freedom(dofs),
@@ -90,6 +153,7 @@ public:
     template<size_t D = DOFs, typename std::enable_if<(D == 0), int>::type = 0>
     explicit Ruckig(size_t dofs, double delta_time):
         current_input(InputParameter<DOFs, CustomVector>(dofs)),
+        segment_hints(dofs, static_cast<uint8_t>(0)),
         calculator(Calculator<DOFs, CustomVector>(dofs)),
         max_number_of_waypoints(0),
         degrees_of_freedom(dofs),
@@ -101,6 +165,7 @@ public:
     template<size_t D = DOFs, typename std::enable_if<(D == 0), int>::type = 0>
     explicit Ruckig(size_t dofs, double delta_time, size_t max_number_of_waypoints):
         current_input(InputParameter<DOFs, CustomVector>(dofs, max_number_of_waypoints)),
+        segment_hints(dofs, static_cast<uint8_t>(0)),
         calculator(Calculator<DOFs, CustomVector>(dofs, max_number_of_waypoints)),
         max_number_of_waypoints(max_number_of_waypoints),
         degrees_of_freedom(dofs),
@@ -116,6 +181,8 @@ public:
         tracked_delta_time = 0.0;
         tracked_output_time = 0.0;
         time_tracking_active = false;
+        reset_segment_hints();
+        calculator.reset();
     }
 
     //! Filter intermediate positions based on a threshold distance for each DoF
@@ -126,11 +193,19 @@ public:
                 || degrees_of_freedom != static_cast<size_t>(threshold_distance.size())
                 || degrees_of_freedom != static_cast<size_t>(input.current_position.size())
                 || degrees_of_freedom != static_cast<size_t>(input.target_position.size())) {
+#if RUCKIG_HAS_EXCEPTIONS
                 throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                return {};
+#endif
             }
             for (const auto& wp : input.intermediate_positions) {
                 if (degrees_of_freedom != static_cast<size_t>(wp.size())) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                    return {};
+#endif
                 }
             }
         }
@@ -219,12 +294,16 @@ public:
     }
 
     //! Validate the input as well as the Ruckig instance for trajectory calculation
-    template<bool throw_validation_error = true>
+    template<bool throw_validation_error = (RUCKIG_HAS_EXCEPTIONS != 0)>
     bool validate_input(const InputParameter<DOFs, CustomVector>& input, bool check_current_state_within_limits = false, bool check_target_state_within_limits = true) const {
         if constexpr (DOFs == 0) {
             if (degrees_of_freedom != input.degrees_of_freedom) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -237,7 +316,11 @@ public:
         if (!input.intermediate_positions.empty() && input.control_interface == ControlInterface::Position) {
             if (input.intermediate_positions.size() > max_number_of_waypoints) {
                 if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("The number of intermediate positions " + std::to_string(input.intermediate_positions.size()) + " exceeds the maximum number of waypoints " + std::to_string(max_number_of_waypoints) + ".");
+#else
+                    static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
                 }
                 return false;
             }
@@ -245,7 +328,11 @@ public:
 
         if ((!std::isfinite(delta_time) || delta_time <= 0.0) && input.duration_discretization != DurationDiscretization::Continuous) {
             if constexpr (throw_validation_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                 throw RuckigError("delta time (control rate) parameter " + std::to_string(delta_time) + " should be larger than zero.");
+#else
+                static_assert(!throw_validation_error, "Ruckig: throw_validation_error=true requires C++ exceptions");
+#endif
             }
             return false;
         }
@@ -264,7 +351,11 @@ public:
         if constexpr (DOFs == 0) {
             if (degrees_of_freedom != input.degrees_of_freedom || degrees_of_freedom != trajectory.degrees_of_freedom) {
                 if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                    static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                 }
                 return Result::ErrorInvalidInput;
             }
@@ -277,17 +368,34 @@ public:
         return calculator.template calculate<throw_error>(input, trajectory, delta_time, was_interrupted);
     }
 
-    //! Get the next output state (with step delta_time) along the calculated trajectory for the given input
-    Result update(const InputParameter<DOFs, CustomVector>& input, OutputParameter<DOFs, CustomVector>& output) {
+    //! Advance the active trajectory by delta_time without re-comparing input parameters
+    Result advance(OutputParameter<DOFs, CustomVector>& output) {
+#if RUCKIG_ENABLE_TIMING
         const auto start = std::chrono::steady_clock::now();
+#endif
 
         output.new_calculation = false;
         output.did_section_change = false;
 
+        if (!current_input_initialized) {
+            if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
+                throw RuckigError("cannot advance before a trajectory has been calculated.");
+#else
+                static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
+            }
+            return Result::ErrorInvalidInput;
+        }
+
         if constexpr (DOFs == 0) {
-            if (degrees_of_freedom != input.degrees_of_freedom || degrees_of_freedom != output.degrees_of_freedom || degrees_of_freedom != output.trajectory.degrees_of_freedom) {
+            if (degrees_of_freedom != output.degrees_of_freedom || degrees_of_freedom != output.trajectory.degrees_of_freedom) {
                 if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                     throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                    static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
                 }
                 return Result::ErrorInvalidInput;
             }
@@ -295,7 +403,56 @@ public:
 
         if (!std::isfinite(delta_time) || delta_time <= 0.0) {
             if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
                 throw RuckigError("delta time (control rate) parameter " + std::to_string(delta_time) + " should be larger than zero.");
+#else
+                static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
+            }
+            return Result::ErrorInvalidInput;
+        }
+
+        const Result res = step_output(output, Result::Working);
+
+#if RUCKIG_ENABLE_TIMING
+        const auto stop = std::chrono::steady_clock::now();
+        output.calculation_duration = static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(stop - start).count()) / 1000.0;
+#else
+        output.calculation_duration = 0.0;
+#endif
+
+        return res;
+    }
+
+    //! Get the next output state (with step delta_time) along the calculated trajectory for the given input
+    Result update(const InputParameter<DOFs, CustomVector>& input, OutputParameter<DOFs, CustomVector>& output) {
+#if RUCKIG_ENABLE_TIMING
+        const auto start = std::chrono::steady_clock::now();
+#endif
+
+        output.new_calculation = false;
+        output.did_section_change = false;
+
+        if constexpr (DOFs == 0) {
+            if (degrees_of_freedom != input.degrees_of_freedom || degrees_of_freedom != output.degrees_of_freedom || degrees_of_freedom != output.trajectory.degrees_of_freedom) {
+                if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
+                    throw RuckigError("mismatch in degrees of freedom (vector size).");
+#else
+                    static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
+                }
+                return Result::ErrorInvalidInput;
+            }
+        }
+
+        if (!std::isfinite(delta_time) || delta_time <= 0.0) {
+            if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
+                throw RuckigError("delta time (control rate) parameter " + std::to_string(delta_time) + " should be larger than zero.");
+#else
+                static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
             }
             return Result::ErrorInvalidInput;
         }
@@ -322,54 +479,19 @@ public:
             tracked_delta_time = delta_time;
             tracked_output_time = 0.0;
             time_tracking_active = true;
+            reset_segment_hints();
         }
 
-        if (!std::isfinite(output.time)) {
-            if constexpr (throw_error) {
-                throw RuckigError("output time parameter " + std::to_string(output.time) + " should be a finite number.");
-            }
-            return Result::ErrorInvalidInput;
-        }
+        const Result res = step_output(output, result);
 
-        const size_t old_section = output.new_section;
-        if (time_tracking_active && output.time == tracked_output_time && delta_time == tracked_delta_time) {
-            ++time_step_count;
-            output.time = static_cast<double>(time_step_count) * delta_time;
-            tracked_output_time = output.time;
-        } else {
-            time_tracking_active = false;
-            output.time += delta_time;
-        }
-
-        const double dur = output.trajectory.get_duration();
-        bool is_finished = false;
-        if (current_input.duration_discretization == DurationDiscretization::Discrete) {
-            const double n_steps = (dur > 0.0) ? std::round(dur / delta_time) : 0.0;
-            const double finished_tol = std::min(
-                std::max(4.0, n_steps) * std::numeric_limits<double>::epsilon() * std::max(1.0, dur),
-                1e-3 * delta_time
-            );
-            is_finished = (output.time >= dur - finished_tol);
-            if (is_finished && std::abs(output.time - dur) <= finished_tol) {
-                output.time = dur;
-            }
-        } else {
-            is_finished = (output.time >= dur);
-        }
-
-        output.trajectory.at_time(output.time, output.new_position, output.new_velocity, output.new_acceleration, output.new_jerk, output.new_section);
-        output.did_section_change = (output.new_section > old_section);  // Report only forward section changes
-
+#if RUCKIG_ENABLE_TIMING
         const auto stop = std::chrono::steady_clock::now();
-        output.calculation_duration = std::chrono::duration_cast<std::chrono::nanoseconds>(stop - start).count() / 1000.0;
+        output.calculation_duration = static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(stop - start).count()) / 1000.0;
+#else
+        output.calculation_duration = 0.0;
+#endif
 
-        output.pass_to_input(current_input);
-
-        if (is_finished) {
-            return Result::Finished;
-        }
-
-        return result;
+        return res;
     }
 };
 
