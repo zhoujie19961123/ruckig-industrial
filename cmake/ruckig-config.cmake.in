@@ -2,11 +2,5 @@
 
 @PACKAGE_INIT@
 
-include(CMakeFindDependencyMacro)
-set(RUCKIG_WITH_CLOUD_CLIENT @BUILD_CLOUD_CLIENT@)
-if(RUCKIG_WITH_CLOUD_CLIENT)
-  find_dependency(Threads)
-endif()
-
 include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@-targets.cmake")
 check_required_components(@PROJECT_NAME@)

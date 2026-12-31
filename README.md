@@ -1,24 +1,23 @@
 # ruckig-industrial
 
-面向工业与通用机器人（`1–64 DoF`，含 `DynamicDOFs(0)`）与 `10 Hz–10 kHz` 控制的实时加加速度受限（Jerk-limited）多轴时间同步轨迹规划库。基于 C++17/C++20，热路径零堆分配。
+极简纯离线 C++17/C++20 实时加加速度受限（Jerk-limited）多轴时间同步轨迹规划核心库（`1–64 DoF`，`10 Hz–10 kHz`）。零第三方运行时依赖，热路径零堆分配。
 
-仓库：`https://github.com/zhoujie19961123/ruckig-industrial` · 完整加固细节、A/B 基准与部署红线见 [doc/INDUSTRIAL_DETAILS.md](doc/INDUSTRIAL_DETAILS.md)
+仓库：`https://github.com/zhoujie19961123/ruckig-industrial` · [使用指南](doc/USAGE.md) · [详细说明与基准](doc/INDUSTRIAL_DETAILS.md)
 
 ## 核心特性
 
 - **多轴严格时间同步**：支持 `Time` / `Phase` / `TimeIfNecessary` / `None` 策略与 `Continuous` / `Discrete` 离散化，恒频模式内置定步长计数消除长程累加漂移。
 - **工业级数值鲁棒性**：按轴自动进行 `(S, tau)` 2 的幂次归一化与尺度无关求根；Step 2 全部 18 处 `std::sqrt` 加域守卫使 `FE_INVALID` 归零（天机 14 轴 4 份真实 CSV `4,563 → 0`）；`t_min > 7.6e3` 早退止血 WCET；事务暂存保证计算失败绝不污染活动轨迹。
 - **高性能热路径**：支持原地零膨胀脏轴增量 `Step 1 + Step 2` 复用（冷热输出 `diff == 0.0`）、显式零比对推进接口 `Ruckig::advance(output)`、零分配裸指针 `Trajectory::at_time(time, p, v, a, len)`。
-- **嵌入式与 RTOS 友好**：默认离线静态库（C++17，无第三方网络依赖）；支持 `-fno-exceptions -fno-rtti`（`Ruckig<N>` 与 `Ruckig<0>`）；`16/16` 头文件独立自包含；全严格告警清零。
+- **嵌入式与 RTOS 友好**：默认静态库（C++17，无云端/网络依赖）；支持 `-fno-exceptions -fno-rtti`（`Ruckig<N>` 与 `Ruckig<0>`）；`15/15` 头文件独立自包含；全严格告警清零。
 - **多自由度与容器兼容**：同时支持固定维 `Ruckig<DOFs>` 与动态维 `Ruckig<DynamicDOFs>`，兼容 `Eigen` 及无 `.size()` 的自定义固定向量类型。
-- **多语言封装**：Rust 默认不启用 `cloud` feature，提供零分配 `at_time_into` 与路点容量复用；Python `at_time` 新增 `return_jerk=False`（默认跳过 jerk 分配），`at_times` 统一为 `std::vector` 签名。
 
 ## 快速构建
 
-默认配置：`PUBLIC cxx_std_17`、`BUILD_SHARED_LIBS=OFF`、`BUILD_CLOUD_CLIENT=OFF`、`POSITION_INDEPENDENT_CODE=ON`（兼容链接进下游 `.so`/Python 模块）。`Cargo.toml` 默认无 `cloud` feature（可选 `--features cloud`），`pyproject.toml` 默认离线静态打包。
+默认配置：`PUBLIC cxx_std_17`、`BUILD_SHARED_LIBS=OFF`、`POSITION_INDEPENDENT_CODE=ON`（兼容链接进下游 `.so`）。
 
 ```bash
-# 默认离线静态构建（C++17）
+# 默认静态构建（C++17，含全部示例与单元测试）
 cmake -B build_static -DCMAKE_BUILD_TYPE=Release -DBUILD_BENCHMARK=ON
 cmake --build build_static -j2 && ctest --test-dir build_static --output-on-failure
 
@@ -29,20 +28,50 @@ cmake -B build_fast -DCMAKE_BUILD_TYPE=Release -DBUILD_BENCHMARK=ON \
 cmake --build build_fast -j2
 ```
 
-如需传统动态库与云端路点能力，显式传入 `-DBUILD_SHARED_LIBS=ON -DBUILD_CLOUD_CLIENT=ON`（开启 `BUILD_CLOUD_CLIENT` 需 C++ 异常支持）。
+如需动态库，显式传入 `-DBUILD_SHARED_LIBS=ON`。
 
 | CMake 选项 | 默认值 | 说明 |
 | :--- | :---: | :--- |
 | `BUILD_SHARED_LIBS` | `OFF` | 默认静态库，避免跨 `.so` PLT 开销并便于 LTO |
-| `BUILD_CLOUD_CLIENT` | `OFF` | 默认关闭云端客户端与 `third_party` 头依赖 |
 | `RUCKIG_ENABLE_TIMING` | `ON` | 设为 `OFF` 跳过 `steady_clock::now()`，置 `calculation_duration = 0.0` |
 | `RUCKIG_ENABLE_LTO` | `OFF` | 安全启用 IPO/LTO |
 | `RUCKIG_ENABLE_FAST_MATH_ERRNO` | `OFF` | GCC/Clang 下启用 `-fno-math-errno` |
 | `RUCKIG_ENABLE_NATIVE` | `OFF` | GCC/Clang 下启用 `-march=native` |
 
+## 快速上手
+
+CMake 中只需链接 `ruckig::ruckig`（`add_subdirectory` 或 `find_package(ruckig REQUIRED)`）：
+
+```cpp
+#include <ruckig/ruckig.hpp>
+
+using namespace ruckig;
+
+Ruckig<6> otg(0.001);               // 6 轴，1 kHz
+InputParameter<6> input;
+OutputParameter<6> output;
+// ... 设置 current_*、target_*、max_* ...
+
+if (otg.validate_input<false>(input)) {
+    Result res = otg.update(input, output);
+    output.pass_to_input(input);
+    while (res == Result::Working) {
+        if (target_changed) {
+            input.target_position[2] = 0.85; // 仅改单轴 → 自动复用其余 5 轴
+            res = otg.update(input, output);
+        } else {
+            res = otg.advance(output);       // 目标未变 → 零比对快速推进
+        }
+        output.pass_to_input(input);
+    }
+}
+```
+
+完整可运行示例：[17_industrial_realtime.cpp](examples/17_industrial_realtime.cpp)，更多 C++/RTOS 用法与 `examples/` 索引见 [doc/USAGE.md](doc/USAGE.md)。
+
 ## 性能与多轴扩展实测
 
-### 1. 多轴体积与单核延迟（`WITH_CLOUD_CLIENT=OFF`，`8 kHz = 125 µs` 预算）
+### 1. 多轴体积与单核延迟（`8 kHz = 125 µs` 预算）
 
 | DOFs | `sizeof(Ruckig<N>)` | 栈上构造峰值 (基线) | `Dyn p50 / p99` (`-mfma`, µs) | `Dyn p50 / p99` (`-mno-fma`, µs) |
 | ---: | ---: | ---: | ---: | ---: |
@@ -89,11 +118,11 @@ cmake --build build_fast -j2
 
 ## 质量验证与部署注意
 
-- **全量门禁**：7 套 `test-target 1000000`（CMake 默认/传统/工业性能、`g++ -mfma/-mno-fma`、`clang++ 14`、`ASan+UBSan+float-divide-by-zero`）全部 **`27/27` 通过**（`5,522,472` 断言；`CLOUD=ON` `5,522,471`）；严格告警（含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）`0`；`-fno-exceptions -fno-rtti` 实跑通过；`10/10` 热路径 `operator new == 0`；`120k` 随机 `feenableexcept(FE_INVALID)` `0` 触发 / `0` `SIGFPE`。
+- **全量门禁**：`test-target 1000000` 全套构建（CMake 静态/动态/工业性能、`g++ -mfma/-mno-fma`、`clang++ 14`、`ASan+UBSan+float-divide-by-zero`）全部 **`27/27` 通过（`5,522,472` 断言）**；严格告警 `0`；`-fno-exceptions -fno-rtti` 实跑通过；热路径零堆分配；`120k` 随机 `FE_INVALID` 零触发。
 - **上游输入钳位与外层保护**：送入 Ruckig 前请对 QP/MPC 残差做严格限幅钳位（否则返回 `-100`）；关节位置软限位与手腕差速耦合由上游安全滤波器处理。
 - **嵌入式线程栈选型**：计入约 `9 KiB` 求解栈深，`32 KiB` 栈限 `N <= 8`、`64 KiB` 栈 `N >= 16` 及 `128 KiB` 栈 `N >= 32` 建议使用堆/静态预分配或 `DynamicDOFs`。
 - **周期切换契约**：`Discrete` 模式下修改 `delta_time` 后须显式调用 `reset()`；逐拍变步长/抖动闭环请用 `Continuous`。
-- **硬实时控制环建议**：使用默认静态离线无异常核心接口，按需开启 `-DRUCKIG_ENABLE_TIMING=OFF`、`-fno-exceptions -fno-rtti` 与 `advance()`；`4–8 kHz` 部署建议配合 CPU 核隔离与 `SCHED_FIFO`（内环勿直接经由 Python/Rust FFI 调用）。
+- **硬实时控制环建议**：使用默认静态无异常核心接口，按需开启 `-DRUCKIG_ENABLE_TIMING=OFF`、`-fno-exceptions -fno-rtti` 与 `advance()`；`4–8 kHz` 部署建议配合 CPU 核隔离与 `SCHED_FIFO`。
 
 ## 许可证
 

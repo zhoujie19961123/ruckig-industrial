@@ -91,11 +91,6 @@ private:
     }
 
     inline void commit_trajectory(Trajectory<DOFs, CustomVector>& traj, double total_duration) const {
-#if defined WITH_CLOUD_CLIENT
-        if (traj.profiles.size() != 1 || traj.cumulative_times.size() != 1) {
-            traj.resize(0);
-        }
-#endif
         for (size_t dof = 0; dof < degrees_of_freedom; ++dof) {
             traj.profiles[0][dof] = work_profiles[dof];
             traj.independent_min_durations[dof] = blocks[dof].t_min;
@@ -1998,7 +1993,7 @@ public:
         std::fill(s1_hit_this_call.begin(), s1_hit_this_call.end(), uint8_t{0});
     }
 
-    //! Calculate the time-optimal waypoint-based trajectory
+    //! Calculate the time-optimal state-to-state trajectory
     template<bool throw_error>
     Result calculate(const InputParameter<DOFs, CustomVector>& inp, Trajectory<DOFs, CustomVector>& traj, double delta_time, bool& was_interrupted) {
         was_interrupted = false;

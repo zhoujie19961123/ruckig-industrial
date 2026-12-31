@@ -1,11 +1,11 @@
 # ruckig-industrial 详细说明与实测报告
 
-本文档收录 `ruckig-industrial` 的工业级加固细节、完整构建与验证命令、多轴扩展性/A/B 实测全表、多形态闭环指标与部署注意事项。精简总览请返回 [README.md](../README.md)。
+本文档收录纯离线 C++ 核心库 `ruckig-industrial` 的工业级加固细节、完整构建与验证命令、多轴扩展性/A/B 实测全表、多形态闭环指标与部署注意事项。精简总览请返回 [README.md](../README.md)，API 用法见 [USAGE.md](USAGE.md)。
 
-## 1. 工业级数值鲁棒性与封装加固明细
+## 1. 工业级数值鲁棒性加固明细
 
 - **多轴严格时间同步**：支持 `Time`、`Phase`、`TimeIfNecessary`、`None` 多种同步策略与 `Continuous` / `Discrete` 时长离散化。
-- **实时与安全设计**：求解与采样热路径零动态内存分配；事务暂存（`work_profiles` / `commit_trajectory` 与 Cloud `staged_traj`），计算失败时绝不污染已生效轨迹或重置 `output.time`（且错误返回时清零 `output.did_section_change`）。
+- **实时与安全设计**：求解与采样热路径零动态内存分配；事务暂存（`work_profiles` / `commit_trajectory`），计算失败时绝不污染已生效轨迹或重置 `output.time`（且错误返回时清零 `output.did_section_change`）。
 - **多自由度与容器兼容**：支持固定维 `Ruckig<DOFs>` 与动态维 `Ruckig<DynamicDOFs>`（含 `DynamicDOFs(0)` 零轴安全边界）；通过纯 C++17 SFINAE（含 `detail::has_size` 与 `join<DOFs>`）兼容无 `.size()` 的自定义固定向量类型（包括 `to_string()` 与 `RuckigThrow`）及 `Eigen` 向量。
 - **数值与算法加固**：
   - 按自由度自动进行 2 的幂次空间/时间 `(S, tau)` 归一化与特征时间尺度预缩放（`ScaleFactors` 指数差缩放与 `scale_limit_safe` 有限封顶，覆盖次正规微位移 `1e-308`、微米/千米极端量纲、大偏置坐标及静止饱和轴残余噪声）；
@@ -14,32 +14,28 @@
   - 修复 `PositionThirdOrderStep1` 的 `ACC0/ACC1` 边界恢复（补齐 `t_max_acc1`、`t=0`/`t_max_acc0`）及 `-mfma` 下 `has_dup_time_dir` 方向判重；
   - 统一 `Block::deduplicate_even_profiles` 零分配去重与基于组内特征时间尺度的 `dedup_time_tol`/`profile_time_scale`（移除硬编码 `1.0` 下限），修复 `calculate_block(2)/(4)` 容差与排序，保留 pair-cancel 与 `3+1` 奇校验失败关闭契约；
   - 修复 `BrakeProfile::acceleration_brake` 中 `dt1`、`velocity_brake` 中 `dt_v` 越界保护与极大 `a0`（如 `1e160`）下 `a0*a0` 溢出、`synchronize()` 零轴防御、`Ruckig::update()` 定步长 `time_step_count * delta_time` 零漂移计数（消除 `8/10 kHz` 长程累加漂移）及外部改写 `output.time` 非有限值守卫；
-  - 修复 `Phase` 同步共线有效限值收紧与轴排列不变性、`profile.hpp` 大限值精度吞没、`Trajectory::state_to_integrate_from` 长期保持阶段漂移、`Profile::get_first_state_at_position` 分段单调求根及 `calculator_cloud.hpp` `t_sum`/`cumulative_times.back()` 校验；
+  - 修复 `Phase` 同步共线有效限值收紧与轴排列不变性、`profile.hpp` 大限值精度吞没、`Trajectory::state_to_integrate_from` 长期保持阶段漂移及 `Profile::get_first_state_at_position` 分段单调求根；
   - **Step 2 `FE_INVALID` 归零**：`position_third_step2.cpp` 全部 18 处 `std::sqrt` 加入尺度感知域守卫，Newton 步补 `std::isfinite`/域钳位/`t_init` 回退，补 5 处边界根容差 `16 * DBL_EPSILON * t_sc`，并清除零调用死代码 `time_none_smooth`；天机 14 轴 4 份真实 CSV 合计 `4,563 → 0` 次，120k 随机启用 `feenableexcept(FE_INVALID)` 陷阱实测 `0` 触发/`0` `SIGFPE`；
   - **WCET 炸弹早退**：`solve_step1` 后（含缓存命中路径）立即判定 `blocks[dof].t_min > 7.6e3` 早退返回 `-101`（与 `p.brake.duration > 7.6e3` 契约一致），`real_repro07_all_dofs` 止血 `6D: 56.72 → 7.79 µs (7.28x)`、`14D: 132.23 → 7.84 µs (16.9x)`、`32D: 305.51 → 7.82 µs (39.1x)`；
   - **零膨胀原地脏轴增量 `Step 1 + Step 2` 复用**：`DofStep1Key` 经 `std::memcmp` 比特级精确比对并原地复用 `work_profiles`（无额外 `cached_s2_profile` 冗余数组，`sizeof(Ruckig<14>)=38,264 B` 稳落 `48 KiB` L1d，`sizeof(Ruckig<32>)=86,880 B`），全轴变更纯比对开销仅 `-0.5% ~ +0.7%`，冷热输出 `diff == 0.0`；
-  - **显式零比对推进接口 `advance()` & 无状态零分配采样**：保持 `update()` 兼容，新增 `Ruckig::advance(output)`（跳过 `input != current_input` 与维度比对，复用段提示与定步长计数）、裸指针零分配 `Trajectory::at_time(time, p, v, a, len)` 及统一 `std::vector` 签名 `at_times`（消除 `WITH_CLOUD_CLIENT` API 分裂）；
-  - **`-fno-exceptions -fno-rtti` RTOS 适配与门禁清零**：`error.hpp` 定义 `RUCKIG_HAS_EXCEPTIONS` 打通无异常 `Ruckig<N>` 与 `Ruckig<0>`（`WITH_CLOUD_CLIENT=ON` 显式 `#error` 提示需异常支持）；`16/16` 头文件全部自包含（补齐 `output_parameter.hpp` 依赖）；`g++ 11` / `clang++ 14` 全严格告警（含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）清零；
-  - **Rust / Python 包装层加固**：`rust.hpp` 零分配 `traj_at_time`、安全逐行路点与原地容量复用（`input_resize_intermediate_positions`/`input_set_intermediate_position`）、`Trajectory::at_time_into`、`WITH_CLOUD_CLIENT=OFF` 编译兼容及安全 `match`（FFI 签名 `57/57` 完全一致）；`python.cpp` 补齐 `Result` 枚举/`Profile::t_sum`/移出 `filter_intermediate_positions`，并新增 `at_time(..., return_jerk=False)` 省去默认 jerk 堆分配。
+  - **显式零比对推进接口 `advance()` & 无状态零分配采样**：保持 `update()` 兼容，新增 `Ruckig::advance(output)`（跳过 `input != current_input` 与维度比对，复用段提示与定步长计数）、裸指针零分配 `Trajectory::at_time(time, p, v, a, len)` 及统一 `std::vector` 签名 `at_times`；
+  - **`-fno-exceptions -fno-rtti` RTOS 适配与门禁清零**：`error.hpp` 定义 `RUCKIG_HAS_EXCEPTIONS` 打通无异常 `Ruckig<N>` 与 `Ruckig<0>`；`15/15` 头文件全部自包含（补齐 `output_parameter.hpp` 依赖）；`g++ 11` / `clang++ 14` 全严格告警（含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）清零；
+  - **纯离线极简仓库**：已移除云端客户端、`third_party/{nlohmann,httplib}`、Python/Rust 封装及冗余示例（仅保留单元测试依赖 `third_party/doctest`），零第三方运行时依赖。
 
 ## 2. 完整构建、打包与 Sanitizer 命令
 
-库默认配置为面向工业离线与嵌入式友好的保守组合：`PUBLIC cxx_std_17`、`BUILD_SHARED_LIBS=OFF`（静态库）、`BUILD_CLOUD_CLIENT=OFF`（零第三方网络依赖）、`POSITION_INDEPENDENT_CODE=ON`（兼容链接进下游 `.so`/Python 模块）。如需旧版默认动态库与云端路点能力，显式传入 `-DBUILD_SHARED_LIBS=ON -DBUILD_CLOUD_CLIENT=ON` 即可。
+库默认配置为面向工业离线与嵌入式友好的组合：`PUBLIC cxx_std_17`、`BUILD_SHARED_LIBS=OFF`（静态库）、`POSITION_INDEPENDENT_CODE=ON`（兼容链接进下游 `.so`），零第三方运行时依赖。如需动态库，显式传入 `-DBUILD_SHARED_LIBS=ON` 即可。
 
 | CMake 选项 | 默认值 | 说明 |
 | :--- | :---: | :--- |
 | `BUILD_SHARED_LIBS` | `OFF` | 默认静态库（避免跨 `.so` PLT 开销并便于 LTO 内联） |
-| `BUILD_CLOUD_CLIENT` | `OFF` | 默认关闭云端客户端与 `third_party` 公共头污染（开启需 C++ 异常支持） |
 | `RUCKIG_ENABLE_TIMING` | `ON` | 设为 `OFF` 时跳过 `update()`/`advance()` 内两次 `steady_clock::now()` 并置 `calculation_duration = 0.0` |
 | `RUCKIG_ENABLE_LTO` | `OFF` | 经 `CheckIPOSupported` 安全启用 IPO/LTO |
 | `RUCKIG_ENABLE_FAST_MATH_ERRNO` | `OFF` | GCC/Clang 下启用 `-fno-math-errno` |
 | `RUCKIG_ENABLE_NATIVE` | `OFF` | GCC/Clang 下启用 `-march=native` |
 
-- `Cargo.toml` 默认不启用 `cloud` feature（可选 `--features cloud`），`rust_build.rs` 默认使用 C++17。
-- `pyproject.toml` 默认显式传递 `BUILD_CLOUD_CLIENT=OFF` 与 `BUILD_SHARED_LIBS=OFF` 离线静态打包。
-
 ```bash
-# 默认离线静态构建（C++17）
+# 默认静态构建（C++17）
 cmake -B build_static -DCMAKE_BUILD_TYPE=Release -DBUILD_BENCHMARK=ON
 cmake --build build_static -j2
 ctest --test-dir build_static --output-on-failure
@@ -50,10 +46,10 @@ cmake -B build_fast -DCMAKE_BUILD_TYPE=Release -DBUILD_BENCHMARK=ON \
   -DRUCKIG_ENABLE_NATIVE=ON -DRUCKIG_ENABLE_TIMING=OFF
 cmake --build build_fast -j2
 
-# 传统动态库 + Cloud 客户端
-cmake -B build_cloud -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_CLOUD_CLIENT=ON
-cmake --build build_cloud -j2
-ctest --test-dir build_cloud --output-on-failure
+# 动态库构建
+cmake -B build_shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build build_shared -j2
+ctest --test-dir build_shared --output-on-failure
 ```
 
 严格 Sanitizer 验证示例：
@@ -66,9 +62,9 @@ g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-san
 
 ### 3.1 对象体积与单核延迟
 
-以下对象体积（其中 `6/14/32 DoF` 为原地 Step 2 缓存实测值，其余为基线实测值）与栈峰值测于 `g++ 11 -O2 -fstack-usage`（`WITH_CLOUD_CLIENT=OFF`），单核延迟测于 Linux `taskset -c 0`（`Discrete + Time`，`DynamicDOFs` `p50 / p99`，对照 `8 kHz = 125 µs` 实时预算）：
+以下对象体积（其中 `6/14/32 DoF` 为原地 Step 2 缓存实测值，其余为基线实测值）与栈峰值测于 `g++ 11 -O2 -fstack-usage`，单核延迟测于 Linux `taskset -c 0`（`Discrete + Time`，`DynamicDOFs` `p50 / p99`，对照 `8 kHz = 125 µs` 实时预算）：
 
-| DOFs | `sizeof(Ruckig<N>)` | 栈上构造峰值 (`OFF`, 基线) | `Dyn p50 / p99` (`-mfma`, µs) | `Dyn p50 / p99` (`-mno-fma`, µs) |
+| DOFs | `sizeof(Ruckig<N>)` | 栈上构造峰值 (基线) | `Dyn p50 / p99` (`-mfma`, µs) | `Dyn p50 / p99` (`-mno-fma`, µs) |
 | ---: | ---: | ---: | ---: | ---: |
 | 1 | 3,032 B | 4,224 B | 0.23 / 1.39 | 0.24 / 1.58 |
 | 6 | 16,656 B | 20,752 B | 2.18 / 4.50 | 2.44 / 5.11 |
@@ -80,7 +76,6 @@ g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-san
 | 64 | 165,376 B | 212,512 B | — | — |
 
 - `DynamicDOFs(64)` 构造栈峰值仅 `2,192 B`；`0..64 DoF` 固定维与动态维热路径均严格 **0 堆分配**，`32 DoF` 在 `8 kHz (125 µs)` 预算下仍有 `~5×–7×` 裕度。
-- `WITH_CLOUD_CLIENT=ON` 时 `Ruckig<N>` 体积均增加 `24 B`，`Output<64>` / `Trajectory<64>` 因 `profiles` 转堆分配分别降至 `2,672 B` / `584 B`。
 
 ### 3.2 工业级 A/B 实测性能对比（Zen 5 9950X，`taskset -c 0`，基线 `f85113a`）
 
@@ -159,10 +154,9 @@ g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-san
 
 ### 5.1 验证门禁
 
-- **单元测试**：`test-target 1000000`（全量 7 套串行构建全部 **GREEN**、`0` 源码告警）
-  - CMake 默认（`STATIC + CLOUD=OFF + C++17`）、`g++ -std=c++17 -O3 -mfma`、`-mno-fma`、`clang++ 14 -O3`、工业性能预设（`LTO + -fno-math-errno + -march=native + TIMING=0`）、`ASan+UBSan+float-divide-by-zero`（`C++20 -O2 -mfma`）：**`27/27` 用例、`5,522,472 / 5,522,472` 断言全通过**（`0` Sanitizer 错）；
-  - CMake 传统（`SHARED + CLOUD=ON`）：**`27/27` 用例、`5,522,471 / 5,522,471` 断言全通过**（少 1 条系已知 `#if !defined WITH_CLOUD_CLIENT`）；
-  - **专项门禁**：严格告警（`g++`/`clang++` 含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）`0` 告警；`-fno-exceptions -fno-rtti` 实跑 `<6>`/`<0>` 通过；`10/10` 热路径（含 `advance()`、裸指针 `at_time()`、原地 Step 2 复用、`rust::traj_at_time`）全局 `operator new == 0`；`120k` 随机 `feenableexcept(FE_INVALID)` 陷阱 `0` 触发 / `0` `SIGFPE`；`16/16` 头文件独立自包含；CMake 安装消费与静态库 `-fPIC` 链接进 `.so` 通过；
+- **单元测试**：`test-target 1000000`（瘦身后全量纯离线构建矩阵全部 **GREEN**、`0` 源码告警）
+  - CMake 默认（`STATIC + C++17`）、动态库（`SHARED`）、工业性能预设（`LTO + -fno-math-errno + -march=native + TIMING=0`）、`g++ -std=c++17 -O3 -mfma`、`-mno-fma`、`clang++ 14 -O3`、`ASan+UBSan+float-divide-by-zero`（`C++20 -O2 -mfma`）：**`27/27` 用例、`5,522,472 / 5,522,472` 断言全通过**（`0` Sanitizer 错）；
+  - **专项门禁**：严格告警（`g++`/`clang++` 含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）`0` 告警；`-fno-exceptions -fno-rtti` 实跑 `<6>`/`<0>` 及 `examples/17_industrial_realtime.cpp` 通过；`15/15` 头文件独立自包含；CMake 安装消费通过；热路径零堆分配与 `120k` 随机 `feenableexcept(FE_INVALID)` 零触发；
   - 定点回归实测：`10 kHz / 1000 s`（1,000 万拍）`Discrete` `delta_ticks=0, out.time-dur=0`；`4 kHz/100 s`、`8 kHz/100 s`、`300 Hz/500 s` `Cont/Disc` `6/6 diff_tick=0`；外部 `output.time = NaN/±Inf` `3/3` 返回 `-100` 零传播。
 - **泛化多形态与多频实测**：
   - `1–32 DoF` 47 组多机器人形态（滑台/云台/Delta/SCARA/工业臂/协作臂 VLA/四足/天机 14 轴 `100/200/500/1000 Hz` 4 CSV 多频重采样/移动双臂/23 & 29 DoF 人形/32 DoF 灵巧手）：单编译器 `1,472,698` 拍、超 `110 万` 次求解，`real_bad=0`、`limC/limPB=0`、`endV 违例=0`（实际终点速度误差 `<= 7e-11`）；
@@ -180,7 +174,7 @@ g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-san
 4. **周期切换与 `Continuous` / `Discrete` 契约**：
    - `Discrete` 模式下运行时修改 `otg.delta_time` **不会**自动重算，切频后须显式调用 `otg.reset()` 以按新周期重离散化；逐拍变步长/时钟抖动闭环请使用 `Continuous`；
    - `Continuous` 按既有契约不设提前 `finished_tol`，不可提前于 `duration` 结束；`Discrete` 与 `Continuous` 恒频模式均内置定步长计数消除长程累加漂移（`10 kHz / 1000 s` 实测零误差）；
-   - `Trajectory::at_times` 现已统一使用 `std::vector` 参数签名（不再随 `WITH_CLOUD_CLIENT` 切换）。
+   - `Trajectory::at_times` 统一使用 `std::vector` 参数签名。
 5. **硬实时控制环建议**：
-   - 库默认已使用 `BUILD_CLOUD_CLIENT=OFF` 与 `BUILD_SHARED_LIBS=OFF` 静态离线构建；硬实时控制环建议使用默认无异常 `Ruckig<...>`（`throw_error = false`）C++ 核心接口（可按需启用 `-fno-exceptions -fno-rtti`、`-DRUCKIG_ENABLE_TIMING=OFF` 与显式零比对 `advance()`；热路径严格零堆分配、无锁无全局可变状态，普通无重算 `update()` 单拍 `< 0.5 µs`、`advance()` 低至 `5–76 ns`）；硬实时内环勿直接经由 Python/Rust FFI 封装层调用；
+   - 库默认已使用 `BUILD_SHARED_LIBS=OFF` 静态纯离线构建；硬实时控制环建议使用默认无异常 `Ruckig<...>`（`throw_error = false`）C++ 核心接口（可按需启用 `-fno-exceptions -fno-rtti`、`-DRUCKIG_ENABLE_TIMING=OFF` 与显式零比对 `advance()`；热路径严格零堆分配、无锁无全局可变状态，普通无重算 `update()` 单拍 `< 0.5 µs`、`advance()` 低至 `5–76 ns`）；
    - `<= 1 kHz (1000 µs)` 下全自由度均具充分裕度；`4–8 kHz (250–125 µs)` 硬实时部署建议配合 CPU 核隔离与 `SCHED_FIFO`，并对上游输入做好物理量纲与限幅钳位（`t_min > 7.6e3` 极端非对称输入已由早退机制拦截在 `~10 µs` 级，但仍应避免病态参数引发其它冷路径全量回退）。

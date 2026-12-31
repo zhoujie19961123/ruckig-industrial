@@ -159,12 +159,6 @@ class InputParameter {
         enabled.resize(dofs);
     }
 
-#if defined WITH_CLOUD_CLIENT
-    void reserve(size_t max_number_of_waypoints) {
-        intermediate_positions.reserve(max_number_of_waypoints);
-    }
-#endif
-
 public:
     size_t degrees_of_freedom;
 
@@ -228,21 +222,6 @@ public:
         resize(dofs);
         initialize();
     }
-
-#if defined WITH_CLOUD_CLIENT
-    template<size_t D = DOFs, typename std::enable_if<(D >= 1), int>::type = 0>
-    InputParameter(size_t max_number_of_waypoints): degrees_of_freedom(DOFs) {
-        reserve(max_number_of_waypoints);
-        initialize();
-    }
-
-    template<size_t D = DOFs, typename std::enable_if<(D == 0), int>::type = 0>
-    InputParameter(size_t dofs, size_t max_number_of_waypoints): degrees_of_freedom(dofs) {
-        reserve(max_number_of_waypoints);
-        resize(dofs);
-        initialize();
-    }
-#endif
 
     //! Validate the input for trajectory calculation
     template<bool throw_validation_error = (RUCKIG_HAS_EXCEPTIONS != 0)>

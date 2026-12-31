@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        cmake_flags: ["", " -DBUILD_CLOUD_CLIENT=ON -DBUILD_SHARED_LIBS=ON "]
+        cmake_flags: ["", "-DBUILD_SHARED_LIBS=ON"]
 
     steps:
     - uses: actions/checkout@v7
@@ -35,6 +35,8 @@ jobs:
         ./example-05_velocity > "$HIDDEN"
         ./example-06_stop > "$HIDDEN"
         ./example-07_minimum_duration > "$HIDDEN"
+        ./example-12_custom_vector_type > "$HIDDEN"
+        ./example-17_industrial_realtime > "$HIDDEN"
 
     - name: Test
       if: matrix.os == 'ubuntu-latest'
@@ -47,36 +49,6 @@ jobs:
       if: matrix.os == 'ubuntu-latest'
       run: |
         ctest --test-dir ./build -T memcheck
-
-
-  build-python-package:
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-
-    steps:
-    - uses: actions/checkout@v7
-
-    - uses: actions/setup-python@v6
-      with:
-        python-version: '3.10'
-
-    - name: Get cross-platform /dev/null for hidden output
-      run: echo "HIDDEN=$(python -c "import os; print(os.devnull)")" >> $GITHUB_ENV
-
-    - name: Install ruckig
-      run: pip install .
-
-    - name: Run Python Examples
-      run: |
-        python ./examples/01_position.py > "$HIDDEN"
-        python ./examples/02_position_offline.py > "$HIDDEN"
-        python ./examples/05_velocity.py > "$HIDDEN"
-        python ./examples/06_stop.py > "$HIDDEN"
-        python ./examples/07_minimum_duration.py > "$HIDDEN"
 
 
   build-debian-package:
@@ -100,15 +72,3 @@ jobs:
         mv CMakeLists-installed.txt CMakeLists.txt
         cmake -B build
         cmake --build build -j2
-
-
-  lint-python:
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v7
-
-    - name: Lint Python
-      run: |
-        python3 -m pip install ruff
-        ruff check examples test --preview

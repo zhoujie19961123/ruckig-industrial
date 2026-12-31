@@ -4324,9 +4324,7 @@ TEST_CASE("regression-r3-industrial-audit") {
         Ruckig<2> otg {0.005};
         InputParameter<2> inp;
         Trajectory<2> traj;
-#if !defined WITH_CLOUD_CLIENT
         CHECK( traj.get_intermediate_durations()[0] == 0.0 );
-#endif
         inp.enabled = {false, true};
         inp.max_velocity = {1.0, 1.0};
         inp.max_acceleration = {5.0, 5.0};
