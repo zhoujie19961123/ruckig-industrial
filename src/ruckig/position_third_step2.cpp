@@ -1711,22 +1711,26 @@ bool PositionThirdOrderStep2::get_profile(Profile& profile) {
     const double aMin = up_first ? _aMin : _aMax;
     const double jMax = up_first ? _jMax : -_jMax;
 
-    const bool found = time_acc0_acc1_vel(profile, vMax, vMin, aMax, aMin, jMax)
-        || time_vel(profile, vMax, vMin, aMax, aMin, jMax)
-        || time_acc0_vel(profile, vMax, vMin, aMax, aMin, jMax)
-        || time_acc1_vel(profile, vMax, vMin, aMax, aMin, jMax)
-        || time_acc0_acc1_vel(profile, vMin, vMax, aMin, aMax, -jMax)
-        || time_vel(profile, vMin, vMax, aMin, aMax, -jMax)
-        || time_acc0_vel(profile, vMin, vMax, aMin, aMax, -jMax)
-        || time_acc1_vel(profile, vMin, vMax, aMin, aMax, -jMax)
-        || time_acc0_acc1(profile, vMax, vMin, aMax, aMin, jMax)
-        || time_acc0(profile, vMax, vMin, aMax, aMin, jMax)
-        || time_acc1(profile, vMax, vMin, aMax, aMin, jMax)
-        || time_none(profile, vMax, vMin, aMax, aMin, jMax)
-        || time_acc0_acc1(profile, vMin, vMax, aMin, aMax, -jMax)
-        || time_acc0(profile, vMin, vMax, aMin, aMax, -jMax)
-        || time_acc1(profile, vMin, vMax, aMin, aMax, -jMax)
-        || time_none(profile, vMin, vMax, aMin, aMax, -jMax);
+    const double base_max = std::max({std::abs(jMax), std::abs(v0), std::abs(vf), std::abs(a0), std::abs(af), std::abs(pd)});
+    const bool j_safe = (base_max < 1e29);
+    const bool a_safe = j_safe && (std::abs(aMax) < 1e29 && std::abs(aMin) < 1e29);
+    const bool v_safe = j_safe && (std::abs(vMax) < 1e29 && std::abs(vMin) < 1e29);
+    const bool found = (v_safe && a_safe && time_acc0_acc1_vel(profile, vMax, vMin, aMax, aMin, jMax))
+        || (v_safe && time_vel(profile, vMax, vMin, aMax, aMin, jMax))
+        || (v_safe && a_safe && time_acc0_vel(profile, vMax, vMin, aMax, aMin, jMax))
+        || (v_safe && a_safe && time_acc1_vel(profile, vMax, vMin, aMax, aMin, jMax))
+        || (v_safe && a_safe && time_acc0_acc1_vel(profile, vMin, vMax, aMin, aMax, -jMax))
+        || (v_safe && time_vel(profile, vMin, vMax, aMin, aMax, -jMax))
+        || (v_safe && a_safe && time_acc0_vel(profile, vMin, vMax, aMin, aMax, -jMax))
+        || (v_safe && a_safe && time_acc1_vel(profile, vMin, vMax, aMin, aMax, -jMax))
+        || (a_safe && time_acc0_acc1(profile, vMax, vMin, aMax, aMin, jMax))
+        || (a_safe && time_acc0(profile, vMax, vMin, aMax, aMin, jMax))
+        || (a_safe && time_acc1(profile, vMax, vMin, aMax, aMin, jMax))
+        || (j_safe && time_none(profile, vMax, vMin, aMax, aMin, jMax))
+        || (a_safe && time_acc0_acc1(profile, vMin, vMax, aMin, aMax, -jMax))
+        || (a_safe && time_acc0(profile, vMin, vMax, aMin, aMax, -jMax))
+        || (a_safe && time_acc1(profile, vMin, vMax, aMin, aMax, -jMax))
+        || (j_safe && time_none(profile, vMin, vMax, aMin, aMax, -jMax));
     if (found) {
         return true;
     }
@@ -1748,9 +1752,14 @@ bool PositionThirdOrderStep2::get_profile(Profile& profile) {
 
     auto eval_ramp_pos = [](double vs, double as, double ve, double a_hi, double jM, RampSeg& out) -> bool {
         const double dv = ve - vs;
-        const double a_peak_sq = jM * dv + 0.5 * as * as;
-        const double sq_tol = 16.0 * DBL_EPSILON * std::max(jM * std::abs(dv), as * as);
-        if (a_peak_sq < -sq_tol) {
+        const double term_jdv = jM * dv;
+        const double term_as2 = 0.5 * as * as;
+        if (!std::isfinite(dv) || !std::isfinite(term_jdv) || !std::isfinite(term_as2)) {
+            return false;
+        }
+        const double a_peak_sq = term_jdv + term_as2;
+        const double sq_tol = 16.0 * DBL_EPSILON * std::max(std::abs(term_jdv), 2.0 * term_as2);
+        if (!std::isfinite(a_peak_sq) || !std::isfinite(sq_tol) || a_peak_sq < -sq_tol) {
             return false;
         }
         const double a_peak = std::sqrt(std::max(0.0, a_peak_sq));
@@ -1770,7 +1779,11 @@ bool PositionThirdOrderStep2::get_profile(Profile& profile) {
             }
             t0 = std::max(0.0, (a_hi - as) / jM);
             t2 = a_hi / jM;
-            const double dv_ramps = (a_hi * a_hi - 0.5 * as * as) / jM;
+            const double a_hi_sq = a_hi * a_hi;
+            if (!std::isfinite(a_hi_sq)) {
+                return false;
+            }
+            const double dv_ramps = (a_hi_sq - term_as2) / jM;
             t1 = (dv - dv_ramps) / a_hi;
             const double t_tol = 16.0 * DBL_EPSILON * (std::abs(dv) + std::abs(dv_ramps)) / a_hi;
             if (t1 < -t_tol) {
@@ -1788,7 +1801,7 @@ bool PositionThirdOrderStep2::get_profile(Profile& profile) {
     };
 
     auto eval_ramp = [&](double vs, double as, double ve, double a_hi, double a_lo, double jM, RampSeg& out) -> bool {
-        const double v_star = vs + (as * std::abs(as)) / (2.0 * jM);
+        const double v_star = vs + 0.5 * as * (std::abs(as) / jM);
         if (ve >= v_star) {
             return eval_ramp_pos(vs, as, ve, a_hi, jM, out);
         }
@@ -1845,8 +1858,8 @@ bool PositionThirdOrderStep2::get_profile(Profile& profile) {
 
     const double v_span = _vMax - _vMin;
     const double v_guess = std::clamp(pd / tf, _vMin, _vMax);
-    const double v_a_star = std::clamp(v0 + (a0 * std::abs(a0)) / (2.0 * _jMax), _vMin, _vMax);
-    const double v_c_star = std::clamp(vf - (af * std::abs(af)) / (2.0 * _jMax), _vMin, _vMax);
+    const double v_a_star = std::clamp(v0 + 0.5 * a0 * (std::abs(a0) / _jMax), _vMin, _vMax);
+    const double v_c_star = std::clamp(vf - 0.5 * af * (std::abs(af) / _jMax), _vMin, _vMax);
 
     std::array<double, 20> pts {};
     size_t n_pts {0};

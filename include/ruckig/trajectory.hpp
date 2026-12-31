@@ -37,6 +37,37 @@ class Trajectory {
 
     size_t continue_calculation_counter {0};
 
+    void init_zero_profiles() {
+        for (size_t dof = 0; dof < degrees_of_freedom; ++dof) {
+            Profile& p = profiles[0][dof];
+            p.t.fill(0.0);
+            p.t_sum.fill(0.0);
+            p.j.fill(0.0);
+            p.a.fill(0.0);
+            p.v.fill(0.0);
+            p.p.fill(0.0);
+            p.brake.duration = 0.0;
+            p.brake.t.fill(0.0);
+            p.brake.j.fill(0.0);
+            p.brake.a.fill(0.0);
+            p.brake.v.fill(0.0);
+            p.brake.p.fill(0.0);
+            p.accel.duration = 0.0;
+            p.accel.t.fill(0.0);
+            p.accel.j.fill(0.0);
+            p.accel.a.fill(0.0);
+            p.accel.v.fill(0.0);
+            p.accel.p.fill(0.0);
+            p.pf = 0.0;
+            p.vf = 0.0;
+            p.af = 0.0;
+            p.limits = Profile::ReachedLimits::NONE;
+            p.direction = Profile::Direction::UP;
+            p.control_signs = Profile::ControlSigns::UDDU;
+            independent_min_durations[dof] = 0.0;
+        }
+    }
+
     //! Calculates the base values to then integrate from
     template<typename Func>
     void state_to_integrate_from(double time, size_t& new_section, Func&& set_integrate) const {
@@ -45,7 +76,7 @@ class Trajectory {
 
     template<typename Func>
     void state_to_integrate_from_impl(double time, size_t& new_section, uint8_t* seg_hints, size_t hint_len, Func&& set_integrate) const {
-        if (std::isnan(time)) {
+        if (!std::isfinite(time)) {
             new_section = 0;
             const double nan = std::numeric_limits<double>::quiet_NaN();
             for (size_t dof = 0; dof < degrees_of_freedom; ++dof) {
@@ -153,12 +184,15 @@ public:
     size_t degrees_of_freedom;
 
     template<size_t D = DOFs, typename std::enable_if<(D >= 1), int>::type = 0>
-    Trajectory(): degrees_of_freedom(DOFs) { }
+    Trajectory(): degrees_of_freedom(DOFs) {
+        init_zero_profiles();
+    }
 
     template<size_t D = DOFs, typename std::enable_if<(D == 0), int>::type = 0>
     Trajectory(size_t dofs): degrees_of_freedom(dofs) {
         profiles[0].resize(dofs);
         independent_min_durations.resize(dofs);
+        init_zero_profiles();
     }
 
     //! Get the kinematic state, the jerk, and the section at a given time

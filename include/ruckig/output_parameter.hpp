@@ -62,6 +62,11 @@ public:
     }
 
     void pass_to_input(InputParameter<DOFs, CustomVector>& input) const {
+        if constexpr (DOFs == 0) {
+            if (input.degrees_of_freedom != degrees_of_freedom) {
+                return;
+            }
+        }
         input.current_position = new_position;
         input.current_velocity = new_velocity;
         input.current_acceleration = new_acceleration;

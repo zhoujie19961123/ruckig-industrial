@@ -5914,6 +5914,198 @@ TEST_CASE("industrial-100x-phase1-regressions") {
 }
 
 
+TEST_CASE("redteam-hardening-regressions") {
+    SUBCASE("bug1-extreme-limits-no-fe-invalid") {
+        // Legal huge limits (1e300, 1e160, 1e80) must never trigger FE_INVALID inside Step 1 polynomial formulas
+        for (const double lim : {1e80, 1e160, 1e300}) {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_position = {0.0};
+            inp.target_position = {1.0};
+            inp.max_velocity = {lim};
+            inp.max_acceleration = {lim};
+            inp.max_jerk = {lim};
+            inp.minimum_duration = 100.0;
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( r == Result::Working );
+            if (r == Result::Working) {
+                std::array<double, 1> p {}, v {}, a {};
+                traj.at_time(traj.get_duration(), p, v, a);
+                CHECK( std::isfinite(p[0]) );
+                CHECK( std::abs(p[0] - 1.0) <= 1e-6 );
+            }
+        }
+    }
+
+    SUBCASE("bug1-infinite-limits-no-regression") {
+        const double inf = std::numeric_limits<double>::infinity();
+        const struct { double v; double a; double j; } cases[] = {
+            {inf, 2.0, 5.0},
+            {2.0, inf, 5.0},
+            {inf, inf, 5.0},
+        };
+        for (const auto& c : cases) {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_position = {0.0};
+            inp.target_position = {2.0};
+            inp.max_velocity = {c.v};
+            inp.max_acceleration = {c.a};
+            inp.max_jerk = {c.j};
+
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r1 = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( r1 == Result::Working );
+            if (r1 == Result::Working) {
+                const double d1 = traj.get_duration();
+                std::array<double, 1> p {}, v {}, a {};
+                traj.at_time(d1, p, v, a);
+                CHECK( std::isfinite(p[0]) );
+                CHECK( std::abs(p[0] - 2.0) <= 1e-6 );
+
+                inp.minimum_duration = d1 + 1.5;
+                std::feclearexcept(FE_ALL_EXCEPT);
+                const Result r2 = otg.calculate(inp, traj);
+                CHECK( std::fetestexcept(FE_INVALID) == 0 );
+                CHECK( r2 == Result::Working );
+                if (r2 == Result::Working) {
+                    CHECK( std::abs(traj.get_duration() - (d1 + 1.5)) <= 1e-6 );
+                    traj.at_time(traj.get_duration(), p, v, a);
+                    CHECK( std::isfinite(p[0]) );
+                    CHECK( std::abs(p[0] - 2.0) <= 1e-6 );
+                }
+            }
+        }
+    }
+
+    SUBCASE("bug2-validate-v-at-a-zero-inf-jerk-no-fe-invalid") {
+        const double inf = std::numeric_limits<double>::infinity();
+        Ruckig<1> otg;
+        InputParameter<1> inp;
+        inp.current_position = {0.0};
+        inp.target_position = {1.0};
+        inp.max_velocity = {1.0};
+        inp.max_acceleration = {1e165};
+        inp.max_jerk = {inf};
+        inp.target_acceleration = {-1e160};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        (void)inp.validate<false>();
+        CHECK( std::fetestexcept(FE_INVALID) == 0 );
+
+        inp.target_acceleration = {0.0};
+        inp.current_acceleration = {1e160};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        (void)inp.validate<false>(true, true);
+        CHECK( std::fetestexcept(FE_INVALID) == 0 );
+        (void)otg;
+    }
+
+    SUBCASE("bug3-default-trajectory-deterministic-zero") {
+        alignas(Trajectory<6>) unsigned char buf[sizeof(Trajectory<6>)];
+        std::memset(buf, 0xFF, sizeof(buf));
+        auto* traj = ::new (buf) Trajectory<6>();
+        std::array<double, 6> p {}, v {}, a {}, j {};
+        size_t sec {99};
+        traj->at_time(0.0, p, v, a, j, sec);
+        for (size_t d = 0; d < 6; ++d) {
+            CHECK( p[d] == 0.0 );
+            CHECK( v[d] == 0.0 );
+            CHECK( a[d] == 0.0 );
+            CHECK( j[d] == 0.0 );
+        }
+        std::array<Bound, 6> ext {};
+        traj->get_position_extrema(ext);
+        for (size_t d = 0; d < 6; ++d) {
+            CHECK( ext[d].min == 0.0 );
+            CHECK( ext[d].max == 0.0 );
+            CHECK( ext[d].t_min == 0.0 );
+            CHECK( ext[d].t_max == 0.0 );
+        }
+        traj->~Trajectory<6>();
+
+        Trajectory<DynamicDOFs> dtraj {6};
+        std::vector<double> dp(6), dv(6), da(6);
+        dtraj.at_time(0.0, dp, dv, da);
+        for (size_t d = 0; d < 6; ++d) {
+            CHECK( dp[d] == 0.0 );
+            CHECK( dv[d] == 0.0 );
+            CHECK( da[d] == 0.0 );
+        }
+    }
+
+    SUBCASE("bug4-inf-time-and-step-output-overflow") {
+        Ruckig<1> otg {0.01};
+        InputParameter<1> inp;
+        OutputParameter<1> out;
+        inp.target_position = {1.0};
+        inp.max_velocity = {2.0};
+        inp.max_acceleration = {4.0};
+        inp.max_jerk = {20.0};
+        REQUIRE( otg.update(inp, out) == Result::Working );
+
+        for (const double inf_t : {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()}) {
+            std::array<double, 1> p {}, v {}, a {};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            out.trajectory.at_time(inf_t, p, v, a);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( std::isnan(p[0]) );
+            CHECK( std::isnan(v[0]) );
+            CHECK( std::isnan(a[0]) );
+        }
+
+        // step_output overflow must return ErrorInvalidInput without corrupting output
+        otg.delta_time = 1e308;
+        out.time = 1e308;
+        const double saved_p = out.new_position[0];
+        std::feclearexcept(FE_ALL_EXCEPT);
+        const Result r = otg.advance(out);
+        CHECK( r == Result::ErrorInvalidInput );
+        CHECK( std::fetestexcept(FE_INVALID) == 0 );
+        CHECK( out.time == 1e308 );
+        CHECK( out.new_position[0] == saved_p );
+    }
+
+    SUBCASE("bug5-early-error-clears-calculation-duration") {
+        Ruckig<2> otg {0.005};
+        InputParameter<2> inp;
+        OutputParameter<2> out;
+        out.calculation_duration = 123.456;
+        CHECK( otg.advance(out) == Result::ErrorInvalidInput );
+        CHECK( out.calculation_duration == 0.0 );
+
+        InputParameter<2> bad;
+        bad.max_velocity = {std::numeric_limits<double>::quiet_NaN(), 1.0};
+        out.calculation_duration = 654.321;
+        CHECK( otg.update(bad, out) == Result::ErrorInvalidInput );
+        CHECK( out.calculation_duration == 0.0 );
+    }
+
+    SUBCASE("pass-to-input-and-input-metadata-fixes") {
+        OutputParameter<DynamicDOFs> out {6};
+        InputParameter<DynamicDOFs> short_inp {3};
+        out.pass_to_input(short_inp);
+        CHECK( short_inp.degrees_of_freedom == 3 );
+        CHECK( short_inp.current_position.size() == 3 );
+
+        InputParameter<2> inp;
+        inp.synchronization = Synchronization::None;
+        CHECK( inp.to_string().find("Synchronization::None") != std::string::npos );
+        CHECK( inp.to_string().find("Synchronization.No") == std::string::npos );
+        inp.synchronization = Synchronization::TimeIfNecessary;
+        CHECK( inp.to_string().find("Synchronization::TimeIfNecessary") != std::string::npos );
+
+        InputParameter<2> inp2 = inp;
+        inp2.interrupt_calculation_duration = 500.0;
+        CHECK( inp != inp2 );
+    }
+}
+
+
 int main(int argc, char** argv) {
     doctest::Context context;
 

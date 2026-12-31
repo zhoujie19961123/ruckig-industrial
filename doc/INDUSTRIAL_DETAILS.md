@@ -20,6 +20,7 @@
   - **零膨胀原地脏轴增量 `Step 1 + Step 2` 复用**：`DofStep1Key` 经 `std::memcmp` 比特级精确比对并原地复用 `work_profiles`（无额外 `cached_s2_profile` 冗余数组，`sizeof(Ruckig<14>)=38,264 B` 稳落 `48 KiB` L1d，`sizeof(Ruckig<32>)=86,880 B`），全轴变更纯比对开销仅 `-0.5% ~ +0.7%`，冷热输出 `diff == 0.0`；
   - **显式零比对推进接口 `advance()` & 无状态零分配采样**：保持 `update()` 兼容，新增 `Ruckig::advance(output)`（跳过 `input != current_input` 与维度比对，复用段提示与定步长计数）、裸指针零分配 `Trajectory::at_time(time, p, v, a, len)` 及统一 `std::vector` 签名 `at_times`；
   - **`-fno-exceptions -fno-rtti` RTOS 适配与门禁清零**：`error.hpp` 定义 `RUCKIG_HAS_EXCEPTIONS` 打通无异常 `Ruckig<N>` 与 `Ruckig<0>`；`15/15` 头文件全部自包含（补齐 `output_parameter.hpp` 依赖）；`g++ 11` / `clang++ 14` 全严格告警（含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）清零；
+  - **深水红队 5 项真 Bug 修复**：`position_third_step1.cpp` / `position_third_step2.cpp` 按分支实施极大限幅尺度门控（消除 `1e50..1e300` 下 `inf/inf` 与 `jMax^10` 溢出 → `FE_INVALID/SIGFPE`，并独立拆出 `j_safe/a_safe/v_safe` 与 `a_max_ok/a_min_ok` 确保 `vMax=+inf`、`aMax=+inf`、`vMax=aMax=+inf` 无回归复验通过）；`input_parameter.hpp` 的 `v_at_a_zero` 补 `!std::isfinite(j) || j == 0.0` 与 `|a0| > 1e150` 缩放（4 处校验补 `std::isfinite(jMax)`）；`Trajectory` 构造期显式零值初始化 `profiles[0]`/`independent_min_durations`（消除固定维未初始化读 UB 且不引入热路径清零开销）；`Trajectory::state_to_integrate_from_impl` 改用 `!std::isfinite(time)` 拦截 `±Inf`（消除 `+Inf * 0.0 = NaN`）且 `Ruckig::step_output` 对累加后 `next_time` 验有限度再提交；`update()`/`advance()` 入口统一清零 `output.calculation_duration`（杜绝早退残留旧值）；同步加固 `DynamicDOFs` `pass_to_input` 维度保护、`to_string()`（`Synchronization::None`/`TimeIfNecessary`）、`operator!=`（补比 `interrupt_calculation_duration`）与 `CMakeLists.txt` `RUCKIG_IS_TOP_LEVEL` 顶层保护（子目录引入默认关闭测试/示例/CPack）；
   - **纯离线极简仓库**：已移除云端客户端、`third_party/{nlohmann,httplib}`、Python/Rust 封装及冗余示例（仅保留单元测试依赖 `third_party/doctest`），零第三方运行时依赖。
 
 ## 2. 完整构建、打包与 Sanitizer 命令
@@ -148,20 +149,20 @@ g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-san
 ### 4.3 天机 Marvin M6 双臂 14 轴真实 IK 数据
 
 - 对应图片：[tianji_14dof_smoothing.png](tianji_14dof_smoothing.png)（`dls_raw` 最剧烈窗口 `J5_R`，单拍 `Δq = 2.953 rad`）、[tianji_14dof_sync_and_limits.png](tianji_14dof_sync_and_limits.png)、[tianji_14dof_latency_and_sync_err.png](tianji_14dof_latency_and_sync_err.png)（`4 × 21,377 = 85,508` 次 `update()`）。
-- 数据集：4 份真实 IK CSV（200 Hz / 106.89 s / 21,378 帧），`FE_INVALID` 合计由 `4,563` 降至 `0`；`dls_raw` 开环逐帧 21,377 帧 `frames_diff > 1e-9 = 0`。
+- 数据集：4 份真实 IK CSV（200 Hz / 106.89 s / 21,378 帧，即 21,377 次帧间转移），`FE_INVALID` 合计由 `4,563` 降至 `0`；`dls_raw` 开环逐帧 21,377 次转移 `frames_diff > 1e-9 = 0`。
 
 ## 5. 完整验证门禁清单与部署注意事项
 
 ### 5.1 验证门禁
 
-- **单元测试**：`test-target 1000000`（瘦身后全量纯离线构建矩阵全部 **GREEN**、`0` 源码告警）
-  - CMake 默认（`STATIC + C++17`）、动态库（`SHARED`）、工业性能预设（`LTO + -fno-math-errno + -march=native + TIMING=0`）、`g++ -std=c++17 -O3 -mfma`、`-mno-fma`、`clang++ 14 -O3`、`ASan+UBSan+float-divide-by-zero`（`C++20 -O2 -mfma`）：**`27/27` 用例、`5,522,472 / 5,522,472` 断言全通过**（`0` Sanitizer 错）；
-  - **专项门禁**：严格告警（`g++`/`clang++` 含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）`0` 告警；`-fno-exceptions -fno-rtti` 实跑 `<6>`/`<0>` 及 `examples/17_industrial_realtime.cpp` 通过；`15/15` 头文件独立自包含；CMake 安装消费通过；热路径零堆分配与 `120k` 随机 `feenableexcept(FE_INVALID)` 零触发；
+- **单元测试**：`test-target 1000000`（纯离线 6 套构建矩阵全部 **GREEN**、`0` 实质告警、`0` Sanitizer 错，含新增 `redteam-hardening-regressions` 含 `vMax/aMax=+inf` 分支门控复验）：
+  - CMake 默认（`STATIC + C++17`，含 7 示例全跑通）、工业性能预设（`LTO + -fno-math-errno + -march=native + TIMING=0`）、`g++ -std=c++17 -O3 -mfma`、`-mno-fma`、`clang++ 14 -O3`、`ASan+UBSan+float-divide-by-zero`（`C++20 -O2 -mfma`）：全部 **`28/28` 用例、`5,522,602 / 5,522,602` 断言全通过**（`SHARED` + 安装消费及 `add_subdirectory` 宿主零污染均已通过）；
+  - **专项门禁与红队压测**：严格告警（`g++`/`clang++` 含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）`0` 告警；`-fno-exceptions -fno-rtti` 实跑 `<6>`/`<0>` 及 `examples/17_industrial_realtime.cpp` 通过；`15/15` 头文件独立自包含；CMake 安装消费通过；热路径零堆分配；**`200k` 次随机 `feenableexcept(FE_INVALID)` 陷阱** `0` 触发/`0` `SIGFPE`；**`1.18M` 拍工业混合红队仿真**（1 kHz 伺服 + 50 Hz 重规划、急停恢复、`16D` 动态混编）`0` 违例/`0` 分歧；
   - 定点回归实测：`10 kHz / 1000 s`（1,000 万拍）`Discrete` `delta_ticks=0, out.time-dur=0`；`4 kHz/100 s`、`8 kHz/100 s`、`300 Hz/500 s` `Cont/Disc` `6/6 diff_tick=0`；外部 `output.time = NaN/±Inf` `3/3` 返回 `-100` 零传播。
 - **泛化多形态与多频实测**：
   - `1–32 DoF` 47 组多机器人形态（滑台/云台/Delta/SCARA/工业臂/协作臂 VLA/四足/天机 14 轴 `100/200/500/1000 Hz` 4 CSV 多频重采样/移动双臂/23 & 29 DoF 人形/32 DoF 灵巧手）：单编译器 `1,472,698` 拍、超 `110 万` 次求解，`real_bad=0`、`limC/limPB=0`、`endV 违例=0`（实际终点速度误差 `<= 7e-11`）；
   - `19` 档频率矩阵（`10 Hz–8 kHz`）+ 时钟抖动/动态升降频 + 高频长程 `Discrete` 400 万拍累加：单编译器 `62,738` 拍 `real_bad=0`，`Discrete` 4M 拍 `tick_diff=0`、`drift_p<=2.44e-15`；
-  - 异构 8 线程并发（`1@8kHz`, `6@1kHz`, `14@200Hz`, `29@1kHz`, `32@200Hz`, `Dyn(32)@30Hz`, `Dyn(14)@8kHz`, `Dyn(0)@1kHz`）：`TSan` 与 `ASan+UBSan+float-divide-by-zero` 全 `0` 错误。
+  - 异构 8 线程并发（`1D/6D/14D/29D/32D/Dyn(14)/Dyn(32)/Dyn(0)` 独立求解 + 8 线程共享只读 `const Trajectory<14>`）：`TSan` 与 `ASan+UBSan+float-divide-by-zero` 全 `0` 错误、`0` data race。
 
 ### 5.2 部署注意事项
 

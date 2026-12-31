@@ -124,7 +124,13 @@ class InputParameter {
     }
 
     inline static double v_at_a_zero(double v0, double a0, double j) {
-        return v0 + (a0 * a0) / (2 * j);
+        if (!std::isfinite(j) || j == 0.0) {
+            return v0;
+        }
+        if (std::abs(a0) > 1e150) {
+            return v0 + 0.5 * a0 * (a0 / j);
+        }
+        return v0 + (a0 * a0) / (2.0 * j);
     }
 
     void initialize() {
@@ -535,7 +541,7 @@ public:
                 }
 
                 if (check_current_state_within_limits) {
-                    if (a0 > 0 && jMax > 0 && v_at_a_zero(v0, a0, jMax) > vMax) {
+                    if (a0 > 0 && jMax > 0 && std::isfinite(jMax) && v_at_a_zero(v0, a0, jMax) > vMax) {
                         if constexpr (throw_validation_error) {
 #if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("DoF " + std::to_string(dof) + " will inevitably reach a velocity " + std::to_string(v_at_a_zero(v0, a0, jMax)) + " from the current kinematic state that will exceed its maximum velocity limit " + std::to_string(vMax) + ".");
@@ -545,7 +551,7 @@ public:
                         }
                         return false;
                     }
-                    if (a0 < 0 && jMax > 0 && v_at_a_zero(v0, a0, -jMax) < vMin) {
+                    if (a0 < 0 && jMax > 0 && std::isfinite(jMax) && v_at_a_zero(v0, a0, -jMax) < vMin) {
                         if constexpr (throw_validation_error) {
 #if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("DoF " + std::to_string(dof) + " will inevitably reach a velocity " + std::to_string(v_at_a_zero(v0, a0, -jMax)) + " from the current kinematic state that will undercut its minimum velocity limit " + std::to_string(vMin) + ".");
@@ -557,7 +563,7 @@ public:
                     }
                 }
                 if (check_target_state_within_limits) {
-                    if (af < 0 && jMax > 0 && v_at_a_zero(vf, af, jMax) > vMax) {
+                    if (af < 0 && jMax > 0 && std::isfinite(jMax) && v_at_a_zero(vf, af, jMax) > vMax) {
                         if constexpr (throw_validation_error) {
 #if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("DoF " + std::to_string(dof) + " will inevitably have reached a velocity " + std::to_string(v_at_a_zero(vf, af, jMax)) + " from the target kinematic state that will exceed its maximum velocity limit " + std::to_string(vMax) + ".");
@@ -567,7 +573,7 @@ public:
                         }
                         return false;
                     }
-                    if (af > 0 && jMax > 0 && v_at_a_zero(vf, af, -jMax) < vMin) {
+                    if (af > 0 && jMax > 0 && std::isfinite(jMax) && v_at_a_zero(vf, af, -jMax) < vMin) {
                         if constexpr (throw_validation_error) {
 #if RUCKIG_HAS_EXCEPTIONS
                             throw RuckigError("DoF " + std::to_string(dof) + " will inevitably have reached a velocity " + std::to_string(v_at_a_zero(vf, af, -jMax)) + " from the target kinematic state that will undercut its minimum velocity limit " + std::to_string(vMin) + ".");
@@ -671,6 +677,7 @@ public:
             && duration_discretization == rhs.duration_discretization
             && minimum_duration == rhs.minimum_duration
             && per_section_minimum_duration == rhs.per_section_minimum_duration
+            && interrupt_calculation_duration == rhs.interrupt_calculation_duration
             && vec_eq_all(enabled, rhs.enabled)
             && opt_vec_eq_all(per_dof_control_interface, rhs.per_dof_control_interface)
             && opt_vec_eq_all(per_dof_synchronization, rhs.per_dof_synchronization)
@@ -749,8 +756,10 @@ public:
         }
         if (synchronization == Synchronization::Phase) {
             ss << "inp.synchronization = Synchronization.Phase\n";
+        } else if (synchronization == Synchronization::TimeIfNecessary) {
+            ss << "inp.synchronization = Synchronization::TimeIfNecessary\n";
         } else if (synchronization == Synchronization::None) {
-            ss << "inp.synchronization = Synchronization.No\n";
+            ss << "inp.synchronization = Synchronization::None\n";
         }
         if (duration_discretization == DurationDiscretization::Discrete) {
             ss << "inp.duration_discretization = DurationDiscretization.Discrete\n";

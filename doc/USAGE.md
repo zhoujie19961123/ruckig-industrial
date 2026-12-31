@@ -8,6 +8,8 @@
 
 ### 1.1 作为子目录引入（推荐）
 
+作为非顶层子目录引入时，`CMakeLists.txt` 会通过 `RUCKIG_IS_TOP_LEVEL` 自动将 `BUILD_TESTS` 与 `BUILD_EXAMPLES` 默认置 `OFF` 并跳过 `include(CPack)`，零污染宿主工程的 target、CTest 与打包配置。
+
 ```cmake
 add_subdirectory(third_party/ruckig)
 target_link_libraries(my_controller PRIVATE ruckig::ruckig)

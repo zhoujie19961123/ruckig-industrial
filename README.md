@@ -91,7 +91,7 @@ if (otg.validate_input<false>(input)) {
 | 场景 | 代表实测结果 | 加速比 / 收益 |
 | :--- | :--- | :--- |
 | 全新求解 `calculate()`（工业预设 vs 旧默认） | `Fix1`: `761 → 621 ns`、`Fix6`: `5,290 → 4,619 ns`、`14D`: `12,894 → 11,411 ns`（`Dyn14`: `13,115 → 11,432 ns`）、`Dyn32`: `30,247 → 26,851 ns` | **`1.13x – 1.23x`**（`FE_INVALID` 全清零） |
-| 天机 14 轴 `marvin_hw`（21,377 帧 `avg_med`） | `21,138 → 19,583 ns`（同构基线 vs 工业预设） | **`1.08x`**（`avg_min 1.11x`，`FE_INVALID: 1,426 → 0`） |
+| 天机 14 轴 `marvin_hw`（21,377 次帧间转移 `avg_med`） | `21,138 → 19,583 ns`（同构基线 vs 工业预设） | **`1.08x`**（`avg_min 1.11x`，`FE_INVALID: 1,426 → 0`） |
 | 无重算 `advance()`（`TIMING=0` vs 基线 `update()`） | `Fix1`: `5.12 ns`、`Fix6`: `15.93 ns`、`Dyn14`: `35.37 ns`、`Dyn32`: `75.65 ns` | **`5.51x – 11.04x`**（`diff = 0.0`） |
 | 脏轴增量复用（工业预设，`diff = 0.0`） | `14D` `k=0/1/2`: `342 / 1,624 / 2,645 ns`；`32D` `k=0/1/2`: `799 / 2,357 / 3,548 ns` | `14D`: **`33.4x / 7.2x / 4.5x`**；`32D`: **`33.6x / 11.5x / 7.7x`**（全轴变纯比对 `< 0.7%`） |
 | WCET 早退（`real_repro07_all_dofs`, `ret=-101`） | `6D`: `56.72 → 7.79 µs`、`14D`: `132.23 → 7.84 µs`、`32D`: `305.51 → 7.82 µs` | **`7.28x / 16.9x / 39.1x`** |
@@ -108,7 +108,7 @@ if (otg.validate_input<false>(input)) {
 
 上图为 `4 × 3` 全四阶曲线（Position / Velocity / Acceleration / Jerk）：**6 DoF** `1 kHz` 在线重规划 `C²` 连续（`sync_err = 2.22e-16 s`）；**8 DoF** `500 Hz` 跨 5 数量级异构同步（`sync_err = 4.44e-16 s`）；**29 DoF** `1 kHz` 人形全身超限触发 `BrakeProfile` 平滑拉回并同拍归零（`sync_err = 2.22e-16 s`）。
 
-### 天机 Marvin M6 14 轴真实 IK 数据（200 Hz / 4 份 CSV / 21,378 帧）
+### 天机 Marvin M6 14 轴真实 IK 数据（200 Hz / 4 份 CSV / 21,378 帧，21,377 次帧间转移）
 
 ![天机 14 轴真实数据平滑效果](doc/tianji_14dof_smoothing.png)
 
@@ -118,7 +118,7 @@ if (otg.validate_input<false>(input)) {
 
 ## 质量验证与部署注意
 
-- **全量门禁**：`test-target 1000000` 全套构建（CMake 静态/动态/工业性能、`g++ -mfma/-mno-fma`、`clang++ 14`、`ASan+UBSan+float-divide-by-zero`）全部 **`27/27` 通过（`5,522,472` 断言）**；严格告警 `0`；`-fno-exceptions -fno-rtti` 实跑通过；热路径零堆分配；`120k` 随机 `FE_INVALID` 零触发。
+- **全量门禁与红队回归**：本轮完成深水红队 5 项真 Bug 外科修复（`position_third_step1/2.cpp` 按分支极大限幅 `FE_INVALID` 门控与 `vMax/aMax=+inf` 复验通过、`v_at_a_zero` `jMax=+Inf` 守卫、`Trajectory` 构造期零值初始化、`at_time(!isfinite)` 与 `step_output` 溢出事务守卫、`update/advance` 早退清零 `calculation_duration`）及 `RUCKIG_IS_TOP_LEVEL` 子目录隔离；`test-target 1000000` 全套构建（含新增 `redteam-hardening-regressions`，全部 **`28/28` 用例、`5,522,602 / 5,522,602` 断言通过**，`0` 告警）、`200k` 次随机 `feenableexcept(FE_INVALID)` 陷阱、`1.18M` 拍工业混合红队仿真、8 线程异构并发 `TSan`、`ASan+UBSan+float-divide-by-zero`、`-fno-exceptions -fno-rtti` 与热路径零堆分配全项通过。
 - **上游输入钳位与外层保护**：送入 Ruckig 前请对 QP/MPC 残差做严格限幅钳位（否则返回 `-100`）；关节位置软限位与手腕差速耦合由上游安全滤波器处理。
 - **嵌入式线程栈选型**：计入约 `9 KiB` 求解栈深，`32 KiB` 栈限 `N <= 8`、`64 KiB` 栈 `N >= 16` 及 `128 KiB` 栈 `N >= 32` 建议使用堆/静态预分配或 `DynamicDOFs`。
 - **周期切换契约**：`Discrete` 模式下修改 `delta_time` 后须显式调用 `reset()`；逐拍变步长/抖动闭环请用 `Continuous`。

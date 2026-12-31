@@ -61,13 +61,27 @@ class Ruckig {
         }
 
         const size_t old_section = output.new_section;
-        if (time_tracking_active && output.time == tracked_output_time && delta_time == tracked_delta_time) {
-            ++time_step_count;
-            output.time = static_cast<double>(time_step_count) * delta_time;
-            tracked_output_time = output.time;
+        const bool use_step_tracking = (time_tracking_active && output.time == tracked_output_time && delta_time == tracked_delta_time);
+        const size_t next_step_count = use_step_tracking ? (time_step_count + 1) : time_step_count;
+        const double next_time = use_step_tracking ? (static_cast<double>(next_step_count) * delta_time) : (output.time + delta_time);
+        if (!std::isfinite(next_time)) {
+            if constexpr (throw_error) {
+#if RUCKIG_HAS_EXCEPTIONS
+                throw RuckigError("output time parameter " + std::to_string(next_time) + " should be a finite number.");
+#else
+                static_assert(!throw_error, "Ruckig: throw_error=true requires C++ exceptions");
+#endif
+            }
+            return Result::ErrorInvalidInput;
+        }
+
+        if (use_step_tracking) {
+            time_step_count = next_step_count;
+            output.time = next_time;
+            tracked_output_time = next_time;
         } else {
             time_tracking_active = false;
-            output.time += delta_time;
+            output.time = next_time;
         }
 
         const double dur = output.trajectory.get_duration();
@@ -351,6 +365,7 @@ public:
 
         output.new_calculation = false;
         output.did_section_change = false;
+        output.calculation_duration = 0.0;
 
         if (!current_input_initialized) {
             if constexpr (throw_error) {
@@ -407,6 +422,7 @@ public:
 
         output.new_calculation = false;
         output.did_section_change = false;
+        output.calculation_duration = 0.0;
 
         if constexpr (DOFs == 0) {
             if (degrees_of_freedom != input.degrees_of_freedom || degrees_of_freedom != output.degrees_of_freedom || degrees_of_freedom != output.trajectory.degrees_of_freedom) {

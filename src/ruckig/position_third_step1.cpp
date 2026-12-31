@@ -76,42 +76,54 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     if (vMax == 0.0) {
         return;
     }
+    const double base_max = std::max({std::abs(jMax), std::abs(a0), std::abs(af), std::abs(v0), std::abs(vf), std::abs(pd)});
+    if (!(base_max < 1e50 && std::abs(vMax) < 1e50)) {
+        return;
+    }
+    const bool a_max_ok = (std::abs(aMax) < 1e50);
+    const bool a_min_ok = (std::abs(aMin) < 1e50);
 
     // ACC0_ACC1_VEL
-    profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
-    profile->t[1] = (a0_a0/2 - aMax*aMax - jMax*(v0 - vMax))/(aMax*jMax);
-    profile->t[2] = aMax/jMax;
-    profile->t[3] = (3*(a0_p4*aMin - af_p4*aMax) + 8*aMax*aMin*(af_p3 - a0_p3 + 3*jMax*(a0*v0 - af*vf)) + 6*a0_a0*aMin*(aMax*aMax - 2*jMax*v0) - 6*af_af*aMax*(aMin*aMin - 2*jMax*vf) - 12*jMax*(aMax*aMin*(aMax*(v0 + vMax) - aMin*(vf + vMax) - 2*jMax*pd) + (aMin - aMax)*jMax*vMax*vMax + jMax*(aMax*vf_vf - aMin*v0_v0)))/(24*aMax*aMin*jMax_jMax*vMax);
-    profile->t[4] = -aMin/jMax;
-    profile->t[5] = -(af_af/2 - aMin*aMin - jMax*(vf - vMax))/(aMin*jMax);
-    profile->t[6] = clamp_tiny_neg_t(profile->t[4] + af/jMax, std::max(std::abs(profile->t[4]), std::abs(af/jMax)), jMax);
+    if (a_max_ok && a_min_ok) {
+        profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
+        profile->t[1] = (a0_a0/2 - aMax*aMax - jMax*(v0 - vMax))/(aMax*jMax);
+        profile->t[2] = aMax/jMax;
+        profile->t[3] = (3*(a0_p4*aMin - af_p4*aMax) + 8*aMax*aMin*(af_p3 - a0_p3 + 3*jMax*(a0*v0 - af*vf)) + 6*a0_a0*aMin*(aMax*aMax - 2*jMax*v0) - 6*af_af*aMax*(aMin*aMin - 2*jMax*vf) - 12*jMax*(aMax*aMin*(aMax*(v0 + vMax) - aMin*(vf + vMax) - 2*jMax*pd) + (aMin - aMax)*jMax*vMax*vMax + jMax*(aMax*vf_vf - aMin*v0_v0)))/(24*aMax*aMin*jMax_jMax*vMax);
+        profile->t[4] = -aMin/jMax;
+        profile->t[5] = -(af_af/2 - aMin*aMin - jMax*(vf - vMax))/(aMin*jMax);
+        profile->t[6] = clamp_tiny_neg_t(profile->t[4] + af/jMax, std::max(std::abs(profile->t[4]), std::abs(af/jMax)), jMax);
 
-    if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0_ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
-        add_profile(profile);
-        return;
+        if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0_ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
+            add_profile(profile);
+            return;
+        }
     }
 
     // ACC1_VEL
     const double t_acc0_ref_sq = a0_a0/(2*jMax_jMax) + (std::abs(vMax) + std::abs(v0))/std::abs(jMax);
-    const double t_acc0 = std::sqrt(clamp_tiny_neg_sq(a0_a0/(2*jMax_jMax) + (vMax - v0)/jMax, t_acc0_ref_sq));
+    const double t_acc0_sq = clamp_tiny_neg_sq(a0_a0/(2*jMax_jMax) + (vMax - v0)/jMax, t_acc0_ref_sq);
+    const bool t_acc0_ok = (t_acc0_sq >= 0.0 && std::isfinite(t_acc0_sq));
+    const double t_acc0 = t_acc0_ok ? std::sqrt(t_acc0_sq) : std::numeric_limits<double>::quiet_NaN();
 
-    profile->t[0] = clamp_tiny_neg_t(t_acc0 - a0/jMax, std::max(std::abs(t_acc0), std::abs(a0/jMax)), jMax);
-    profile->t[1] = 0;
-    profile->t[2] = t_acc0;
-    profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*t_acc0*(a0_a0 - 2*jMax*(v0 + vMax))))/(24*aMin*jMax_jMax*vMax);
-    // profile->t[4] = -aMin/jMax;
-    // profile->t[5] = -(af_af/2 - aMin*aMin + jMax*(vMax - vf))/(aMin*jMax);
-    // profile->t[6] = profile->t[4] + af/jMax;
+    if (a_min_ok && t_acc0_ok) {
+        profile->t[0] = clamp_tiny_neg_t(t_acc0 - a0/jMax, std::max(std::abs(t_acc0), std::abs(a0/jMax)), jMax);
+        profile->t[1] = 0;
+        profile->t[2] = t_acc0;
+        profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*t_acc0*(a0_a0 - 2*jMax*(v0 + vMax))))/(24*aMin*jMax_jMax*vMax);
+        // profile->t[4] = -aMin/jMax;
+        // profile->t[5] = -(af_af/2 - aMin*aMin + jMax*(vMax - vf))/(aMin*jMax);
+        // profile->t[6] = profile->t[4] + af/jMax;
 
-    if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
-        add_profile(profile);
-        return;
+        if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
+            add_profile(profile);
+            return;
+        }
     }
 
     // Handle sqrt 1-ULP amplification when a0/jMax is small and state lies on the t[2] boundary (t[0] == 0)
     const double t_a0_zero = a0/jMax;
-    const bool need_a0_fallback = (t_a0_zero >= 0.0 && (std::isnan(t_acc0) || t_acc0 < t_a0_zero));
-    if (need_a0_fallback) {
+    const bool need_a0_fallback = (t_a0_zero >= 0.0 && (!t_acc0_ok || t_acc0 < t_a0_zero));
+    if (a_min_ok && need_a0_fallback) {
         profile->t[0] = 0;
         profile->t[1] = 0;
         profile->t[2] = t_a0_zero;
@@ -125,25 +137,29 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
 
     // ACC0_VEL
     const double t_acc1_ref_sq = af_af/(2*jMax_jMax) + (std::abs(vMax) + std::abs(vf))/std::abs(jMax);
-    const double t_acc1 = std::sqrt(clamp_tiny_neg_sq(af_af/(2*jMax_jMax) + (vMax - vf)/jMax, t_acc1_ref_sq));
+    const double t_acc1_sq = clamp_tiny_neg_sq(af_af/(2*jMax_jMax) + (vMax - vf)/jMax, t_acc1_ref_sq);
+    const bool t_acc1_ok = (t_acc1_sq >= 0.0 && std::isfinite(t_acc1_sq));
+    const double t_acc1 = t_acc1_ok ? std::sqrt(t_acc1_sq) : std::numeric_limits<double>::quiet_NaN();
 
-    profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
-    profile->t[1] = (a0_a0/2 - aMax*aMax - jMax*(v0 - vMax))/(aMax*jMax);
-    profile->t[2] = aMax/jMax;
-    profile->t[3] = (3*a0_p4 + 8*aMax*(af_p3 - a0_p3) + 24*aMax*jMax*(a0*v0 - af*vf) + 6*a0_a0*(aMax*aMax - 2*jMax*v0) - 12*jMax*(-2*aMax*jMax*pd + aMax*aMax*(v0 + vMax) + jMax*(vMax*vMax - v0_v0) + aMax*t_acc1*(-af_af + 2*(vf + vMax)*jMax)))/(24*aMax*jMax_jMax*vMax);
-    profile->t[4] = t_acc1;
-    profile->t[5] = 0;
-    profile->t[6] = clamp_tiny_neg_t(t_acc1 + af/jMax, std::max(std::abs(t_acc1), std::abs(af/jMax)), jMax);
+    if (a_max_ok && t_acc1_ok) {
+        profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
+        profile->t[1] = (a0_a0/2 - aMax*aMax - jMax*(v0 - vMax))/(aMax*jMax);
+        profile->t[2] = aMax/jMax;
+        profile->t[3] = (3*a0_p4 + 8*aMax*(af_p3 - a0_p3) + 24*aMax*jMax*(a0*v0 - af*vf) + 6*a0_a0*(aMax*aMax - 2*jMax*v0) - 12*jMax*(-2*aMax*jMax*pd + aMax*aMax*(v0 + vMax) + jMax*(vMax*vMax - v0_v0) + aMax*t_acc1*(-af_af + 2*(vf + vMax)*jMax)))/(24*aMax*jMax_jMax*vMax);
+        profile->t[4] = t_acc1;
+        profile->t[5] = 0;
+        profile->t[6] = clamp_tiny_neg_t(t_acc1 + af/jMax, std::max(std::abs(t_acc1), std::abs(af/jMax)), jMax);
 
-    if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0_VEL>(jMax, vMax, vMin, aMax, aMin)) {
-        add_profile(profile);
-        return;
+        if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0_VEL>(jMax, vMax, vMin, aMax, aMin)) {
+            add_profile(profile);
+            return;
+        }
     }
 
     // Symmetric fallback: handle sqrt 1-ULP amplification when -af/jMax is small and target lies on the t[4] boundary (t[6] == 0)
     const double t_af_zero = -af/jMax;
-    const bool need_af_fallback = (t_af_zero >= 0.0 && (std::isnan(t_acc1) || t_acc1 < t_af_zero));
-    if (need_af_fallback) {
+    const bool need_af_fallback = (t_af_zero >= 0.0 && (!t_acc1_ok || t_acc1 < t_af_zero));
+    if (a_max_ok && need_af_fallback) {
         profile->t[3] = (3*a0_p4 + 8*aMax*(af_p3 - a0_p3) + 24*aMax*jMax*(a0*v0 - af*vf) + 6*a0_a0*(aMax*aMax - 2*jMax*v0) - 12*jMax*(-2*aMax*jMax*pd + aMax*aMax*(v0 + vMax) + jMax*(vMax*vMax - v0_v0) + aMax*t_af_zero*(-af_af + 2*(vf + vMax)*jMax)))/(24*aMax*jMax_jMax*vMax);
         profile->t[4] = t_af_zero;
         profile->t[5] = 0;
@@ -179,10 +195,10 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     if (try_vel(t_acc0, t0_norm, t_acc1, t6_norm)) {
         return;
     }
-    if (need_a0_fallback && try_vel(t_a0_zero, 0.0, t_acc1, t6_norm)) {
+    if (need_a0_fallback && t_acc1_ok && try_vel(t_a0_zero, 0.0, t_acc1, t6_norm)) {
         return;
     }
-    if (need_af_fallback && try_vel(t_acc0, t0_norm, t_af_zero, 0.0)) {
+    if (need_af_fallback && t_acc0_ok && try_vel(t_acc0, t0_norm, t_af_zero, 0.0)) {
         return;
     }
     if (need_a0_fallback && need_af_fallback) {
@@ -192,6 +208,10 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
 
 void PositionThirdOrderStep1::time_acc0_acc1(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax, bool return_after_found) const {
     if (aMax == 0.0 || aMin == 0.0 || aMax == aMin) {
+        return;
+    }
+    const double lim_max = std::max({std::abs(aMax), std::abs(aMin), std::abs(jMax), std::abs(a0), std::abs(af), std::abs(v0), std::abs(vf), std::abs(pd)});
+    if (!(lim_max < 1e50)) {
         return;
     }
     double h1 = (3*(af_p4*aMax - a0_p4*aMin) + aMax*aMin*(8*(a0_p3 - af_p3) + 3*aMax*aMin*(aMax - aMin) + 6*aMin*af_af - 6*aMax*a0_a0) + 12*jMax*(aMax*aMin*((aMax - 2*a0)*v0 - (aMin - 2*af)*vf) + aMin*a0_a0*v0 - aMax*af_af*vf))/(3*(aMax - aMin)*jMax_jMax) + 4*(aMax*vf_vf - aMin*v0_v0 - 2*aMin*aMax*pd)/(aMax - aMin);
@@ -237,11 +257,18 @@ void PositionThirdOrderStep1::time_acc0_acc1(ProfileIter& profile, double vMax, 
 }
 
 void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax, bool return_after_found) const {
+    const double base_max = std::max({std::abs(jMax), std::abs(a0), std::abs(af), std::abs(v0), std::abs(vf), std::abs(pd)});
+    if (!(base_max < 1e50)) {
+        return;
+    }
+    const bool a_max_ok = (std::abs(aMax) < 1e50);
+    const bool a_min_ok = (std::abs(aMin) < 1e50);
     // NONE UDDU / UDUD Strategy: t7 == 0 (equals UDDU), this one is in particular prone to numerical issues
     const double h2_none = (a0_a0 - af_af)/(2*jMax) + (vf - v0);
     const double h2_h2 = h2_none*h2_none;
     const double t_min_none = (a0 - af)/jMax;
     const double t_max_none = (aMax - aMin)/jMax;
+    const double t_max_none_ref = std::isfinite(t_max_none) ? std::abs(t_max_none) : 0.0;
 
     std::array<double, 4> polynom_none;
     polynom_none[0] = 0;
@@ -249,43 +276,10 @@ void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, doub
     polynom_none[2] = 4*(a0_p3 - af_p3 + 3*jMax*(af*vf - a0*v0))/(3*jMax*jMax_jMax) - 4*pd/jMax;
     polynom_none[3] = -h2_h2/jMax_jMax;
 
-
-    // ACC0
-    const double h3_acc0 = (a0_a0 - af_af)/(2*aMax*jMax) + (vf - v0)/aMax;
-    const double t_min_acc0 = (aMax - af)/jMax;
-    const double t_max_acc0 = (aMax - aMin)/jMax;
-
-    const double h0_acc0 = 3*(af_p4 - a0_p4) + 8*(a0_p3 - af_p3)*aMax + 24*aMax*jMax*(af*vf - a0*v0) - 6*a0_a0*(aMax*aMax - 2*jMax*v0) + 6*af_af*(aMax*aMax - 2*jMax*vf) + 12*jMax*(jMax*(vf_vf - v0_v0 - 2*aMax*pd) - aMax*aMax*(vf - v0));
-    const double h2_acc0 = -af_af + aMax*aMax + 2*jMax*vf;
-
-    std::array<double, 4> polynom_acc0;
-    polynom_acc0[0] = -2*aMax/jMax;
-    polynom_acc0[1] = h2_acc0/jMax_jMax;
-    polynom_acc0[2] = 0;
-    polynom_acc0[3] = h0_acc0/(12*jMax_jMax*jMax_jMax);
-
-
-    // ACC1
-    const double h3_acc1 = -(a0_a0 + af_af)/(2*jMax*aMin) + aMin/jMax + (vf - v0)/aMin;
-    const double t_min_acc1 = (aMin - a0)/jMax;
-    const double t_max_acc1 = (aMax - a0)/jMax;
-
-    const double h0_acc1 = (a0_p4 - af_p4)/4 + 2*(af_p3 - a0_p3)*aMin/3 + (a0_a0 - af_af)*aMin*aMin/2 + jMax*(af_af*vf + a0_a0*v0 + 2*aMin*(jMax*pd - a0*v0 - af*vf) + aMin*aMin*(v0 + vf) + jMax*(v0_v0 - vf_vf));
-    const double h2_acc1 = a0_a0 - a0*aMin + 2*jMax*v0;
-
-    std::array<double, 4> polynom_acc1;
-    polynom_acc1[0] = 2*(2*a0 - aMin)/jMax;
-    polynom_acc1[1] = (5*a0_a0 + aMin*(aMin - 6*a0) + 2*jMax*v0)/jMax_jMax;
-    polynom_acc1[2] = 2*(a0 - aMin)*h2_acc1/(jMax_jMax*jMax);
-    polynom_acc1[3] = h0_acc1/(jMax_jMax*jMax_jMax);
-
-
     auto roots_none = roots::solve_quart_monic(polynom_none);
-    auto roots_acc0 = roots::solve_quart_monic(polynom_acc0);
-    auto roots_acc1 = roots::solve_quart_monic(polynom_acc1);
 
     for (double t: roots_none) {
-        const double tol_min = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_none), std::abs(t_max_none));
+        const double tol_min = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_none), t_max_none_ref);
         const double tol_max = tol_min;
         if (t < t_min_none - tol_min || t > t_max_none + tol_max) {
             continue;
@@ -323,7 +317,7 @@ void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, doub
             continue;
         }
         const double h0 = h2_none/denom_h0;
-        const double t_ref_none = std::max({std::abs(t), std::abs(a0/jMax), std::abs(af/jMax), std::abs(t_max_none)});
+        const double t_ref_none = std::max({std::abs(t), std::abs(a0/jMax), std::abs(af/jMax), t_max_none_ref});
         profile->t[0] = clamp_tiny_neg_t(h0 + t/2 - a0/jMax, t_ref_none, jMax);
         profile->t[1] = 0;
         profile->t[2] = clamp_tiny_neg_t(t, t_ref_none, jMax);
@@ -400,236 +394,272 @@ void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, doub
         }
     }
 
-    for (double t: roots_acc0) {
-        const double tol_min = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc0), std::abs(t_max_acc0));
-        const double tol_max = tol_min;
-        if (t < t_min_acc0 - tol_min || t > t_max_acc0 + tol_max) {
-            continue;
-        }
-        const double dom_lo = std::max(0.0, t_min_acc0);
-        const double dom_hi = std::max(0.0, t_max_acc0);
-        if (t_min_acc0 <= t_max_acc0 + tol_max) {
-            t = std::min(std::max(t, dom_lo), dom_hi);
-        }
-        const double t_init = t;
+    // ACC0
+    if (a_max_ok) {
+        const double h3_acc0 = (a0_a0 - af_af)/(2*aMax*jMax) + (vf - v0)/aMax;
+        const double t_min_acc0 = (aMax - af)/jMax;
+        const double t_max_acc0 = (aMax - aMin)/jMax;
+        const double t_max_acc0_ref = std::isfinite(t_max_acc0) ? std::abs(t_max_acc0) : 0.0;
 
-        // Single Newton step (regarding pd)
-        if (t > DBL_EPSILON) {
-            const double d_acc0 = 12*jMax_jMax*t;
-            if (d_acc0 != 0.0) {
-                const double h1 = jMax*t;
-                const double orig = h0_acc0/d_acc0 + t*(h2_acc0 + h1*(h1 - 2*aMax));
-                const double deriv = 2*(h2_acc0 + h1*(2*h1 - 3*aMax));
+        const double h0_acc0 = 3*(af_p4 - a0_p4) + 8*(a0_p3 - af_p3)*aMax + 24*aMax*jMax*(af*vf - a0*v0) - 6*a0_a0*(aMax*aMax - 2*jMax*v0) + 6*af_af*(aMax*aMax - 2*jMax*vf) + 12*jMax*(jMax*(vf_vf - v0_v0 - 2*aMax*pd) - aMax*aMax*(vf - v0));
+        const double h2_acc0 = -af_af + aMax*aMax + 2*jMax*vf;
 
-                if (std::isfinite(orig) && std::isfinite(deriv) && deriv != 0.0) {
-                    const double t_next = t - orig / deriv;
-                    if (std::isfinite(t_next)) {
-                        if (t_min_acc0 <= t_max_acc0 + tol_max) {
-                            t = (t_next >= dom_lo - tol_min && t_next <= dom_hi + tol_max)
-                                ? std::min(std::max(t_next, dom_lo), dom_hi)
-                                : t_init;
-                        } else {
-                            t = t_next;
+        std::array<double, 4> polynom_acc0;
+        polynom_acc0[0] = -2*aMax/jMax;
+        polynom_acc0[1] = h2_acc0/jMax_jMax;
+        polynom_acc0[2] = 0;
+        polynom_acc0[3] = h0_acc0/(12*jMax_jMax*jMax_jMax);
+
+        auto roots_acc0 = roots::solve_quart_monic(polynom_acc0);
+        for (double t: roots_acc0) {
+            const double tol_min = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc0), t_max_acc0_ref);
+            const double tol_max = tol_min;
+            if (t < t_min_acc0 - tol_min || t > t_max_acc0 + tol_max) {
+                continue;
+            }
+            const double dom_lo = std::max(0.0, t_min_acc0);
+            const double dom_hi = std::max(0.0, t_max_acc0);
+            if (t_min_acc0 <= t_max_acc0 + tol_max) {
+                t = std::min(std::max(t, dom_lo), dom_hi);
+            }
+            const double t_init = t;
+
+            // Single Newton step (regarding pd)
+            if (t > DBL_EPSILON) {
+                const double d_acc0 = 12*jMax_jMax*t;
+                if (d_acc0 != 0.0) {
+                    const double h1 = jMax*t;
+                    const double orig = h0_acc0/d_acc0 + t*(h2_acc0 + h1*(h1 - 2*aMax));
+                    const double deriv = 2*(h2_acc0 + h1*(2*h1 - 3*aMax));
+
+                    if (std::isfinite(orig) && std::isfinite(deriv) && deriv != 0.0) {
+                        const double t_next = t - orig / deriv;
+                        if (std::isfinite(t_next)) {
+                            if (t_min_acc0 <= t_max_acc0 + tol_max) {
+                                t = (t_next >= dom_lo - tol_min && t_next <= dom_hi + tol_max)
+                                    ? std::min(std::max(t_next, dom_lo), dom_hi)
+                                    : t_init;
+                            } else {
+                                t = t_next;
+                            }
                         }
                     }
                 }
             }
-        }
 
-        auto try_acc0 = [&](double tc) -> bool {
-            const double t_ref_acc0 = std::max({std::abs(tc), std::abs(aMax/jMax), std::abs(t_max_acc0)});
-            profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
-            profile->t[1] = h3_acc0 - 2*tc + jMax/aMax*tc*tc;
-            profile->t[2] = clamp_tiny_neg_t(tc, t_ref_acc0, jMax);
-            profile->t[3] = 0;
-            profile->t[4] = 0;
-            profile->t[5] = 0;
-            profile->t[6] = clamp_tiny_neg_t((af - aMax)/jMax + tc, t_ref_acc0, jMax);
-
-            return profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin);
-        };
-
-        if (try_acc0(t) || (std::abs(t - t_init) > 1e-6 * std::max({std::abs(t_init), std::abs(t_max_acc0), std::abs(aMax / jMax)}) && try_acc0(t_init))) {
-            add_profile(profile);
-            if (return_after_found) {
-                return;
-            }
-        }
-    }
-
-    // Exact boundary recovery for t[6]==0 (t = t_min_acc0), t[2]==0 (t = 0), and a[3]==aMin (t = t_max_acc0) against FMA/1-ULP root sign drift
-    if (aMax != 0.0) {
-        const double tol_acc0 = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc0), std::abs(t_max_acc0));
-        if (t_min_acc0 <= t_max_acc0 + tol_acc0 && t_max_acc0 >= -tol_acc0) {
-            const double ref_t_acc0 = std::max({std::abs(t_min_acc0), std::abs(t_max_acc0), std::abs(aMax / jMax)});
-            const double ref_t2_acc0 = ref_t_acc0 * ref_t_acc0;
-            const double val_tol_acc0 = 1e-5 * (ref_t2_acc0 * ref_t2_acc0 + std::abs(polynom_acc0[0]) * ref_t2_acc0 * ref_t_acc0 + std::abs(polynom_acc0[1]) * ref_t2_acc0);
-            auto try_acc0_boundary = [&](double t_b, double t6_b) -> bool {
-                const double val = ((t_b + polynom_acc0[0]) * t_b + polynom_acc0[1]) * (t_b * t_b) + polynom_acc0[3];
-                if (!(std::abs(val) <= val_tol_acc0)) {
-                    return false;
-                }
-                const double t_ref_acc0 = std::max({std::abs(t_b), std::abs(aMax/jMax), std::abs(t_max_acc0)});
-                const double t0_c = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
-                const double t1_c = h3_acc0 - 2*t_b + jMax/aMax*t_b*t_b;
-                const double t2_c = clamp_tiny_neg_t(t_b, t_ref_acc0, jMax);
-                const double t6_c = clamp_tiny_neg_t(t6_b, t_ref_acc0, jMax);
-                if (t0_c < 0.0 || t1_c < std::numeric_limits<double>::epsilon() || t2_c < 0.0 || t6_c < 0.0) {
-                    return false;
-                }
-                profile->t[0] = t0_c;
-                profile->t[1] = t1_c;
-                profile->t[2] = t2_c;
+            auto try_acc0 = [&](double tc) -> bool {
+                const double t_ref_acc0 = std::max({std::abs(tc), std::abs(aMax/jMax), t_max_acc0_ref});
+                profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
+                profile->t[1] = h3_acc0 - 2*tc + jMax/aMax*tc*tc;
+                profile->t[2] = clamp_tiny_neg_t(tc, t_ref_acc0, jMax);
                 profile->t[3] = 0;
                 profile->t[4] = 0;
                 profile->t[5] = 0;
-                profile->t[6] = t6_c;
+                profile->t[6] = clamp_tiny_neg_t((af - aMax)/jMax + tc, t_ref_acc0, jMax);
 
-                if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin)
-                    && !has_dup_time_dir(profile->t_sum.back(), profile->direction)) {
-                    add_profile(profile);
-                    return return_after_found;
-                }
-                return false;
+                return profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin);
             };
-            if (t_min_acc0 > 0.0) {
-                if (try_acc0_boundary(t_min_acc0, 0.0)) {
+
+            if (try_acc0(t) || (std::abs(t - t_init) > 1e-6 * std::max({std::abs(t_init), t_max_acc0_ref, std::abs(aMax / jMax)}) && try_acc0(t_init))) {
+                add_profile(profile);
+                if (return_after_found) {
                     return;
                 }
             }
-            if (t_min_acc0 <= tol_acc0) {
-                if (try_acc0_boundary(0.0, (af - aMax)/jMax)) {
-                    return;
+        }
+
+        // Exact boundary recovery for t[6]==0 (t = t_min_acc0), t[2]==0 (t = 0), and a[3]==aMin (t = t_max_acc0) against FMA/1-ULP root sign drift
+        if (aMax != 0.0) {
+            const double tol_acc0 = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc0), t_max_acc0_ref);
+            if (t_min_acc0 <= t_max_acc0 + tol_acc0 && t_max_acc0 >= -tol_acc0) {
+                const double ref_t_acc0 = std::max({std::abs(t_min_acc0), t_max_acc0_ref, std::abs(aMax / jMax)});
+                const double ref_t2_acc0 = ref_t_acc0 * ref_t_acc0;
+                const double val_tol_acc0 = 1e-5 * (ref_t2_acc0 * ref_t2_acc0 + std::abs(polynom_acc0[0]) * ref_t2_acc0 * ref_t_acc0 + std::abs(polynom_acc0[1]) * ref_t2_acc0);
+                auto try_acc0_boundary = [&](double t_b, double t6_b) -> bool {
+                    const double val = ((t_b + polynom_acc0[0]) * t_b + polynom_acc0[1]) * (t_b * t_b) + polynom_acc0[3];
+                    if (!(std::abs(val) <= val_tol_acc0)) {
+                        return false;
+                    }
+                    const double t_ref_acc0 = std::max({std::abs(t_b), std::abs(aMax/jMax), t_max_acc0_ref});
+                    const double t0_c = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
+                    const double t1_c = h3_acc0 - 2*t_b + jMax/aMax*t_b*t_b;
+                    const double t2_c = clamp_tiny_neg_t(t_b, t_ref_acc0, jMax);
+                    const double t6_c = clamp_tiny_neg_t(t6_b, t_ref_acc0, jMax);
+                    if (t0_c < 0.0 || t1_c < std::numeric_limits<double>::epsilon() || t2_c < 0.0 || t6_c < 0.0) {
+                        return false;
+                    }
+                    profile->t[0] = t0_c;
+                    profile->t[1] = t1_c;
+                    profile->t[2] = t2_c;
+                    profile->t[3] = 0;
+                    profile->t[4] = 0;
+                    profile->t[5] = 0;
+                    profile->t[6] = t6_c;
+
+                    if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin)
+                        && !has_dup_time_dir(profile->t_sum.back(), profile->direction)) {
+                        add_profile(profile);
+                        return return_after_found;
+                    }
+                    return false;
+                };
+                if (t_min_acc0 > 0.0) {
+                    if (try_acc0_boundary(t_min_acc0, 0.0)) {
+                        return;
+                    }
                 }
-            }
-            if (t_max_acc0 > 0.0) {
-                if (try_acc0_boundary(t_max_acc0, (af - aMin)/jMax)) {
-                    return;
+                if (t_min_acc0 <= tol_acc0) {
+                    if (try_acc0_boundary(0.0, (af - aMax)/jMax)) {
+                        return;
+                    }
+                }
+                if (t_max_acc0 > 0.0 && std::isfinite(t_max_acc0)) {
+                    if (try_acc0_boundary(t_max_acc0, (af - aMin)/jMax)) {
+                        return;
+                    }
                 }
             }
         }
     }
 
-    for (double t: roots_acc1) {
-        const double tol_min = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc1), std::abs(t_max_acc1));
-        const double tol_max = tol_min;
-        if (t < t_min_acc1 - tol_min || t > t_max_acc1 + tol_max) {
-            continue;
-        }
-        const double dom_lo = std::max(0.0, t_min_acc1);
-        const double dom_hi = std::max(0.0, t_max_acc1);
-        if (t_min_acc1 <= t_max_acc1 + tol_max) {
-            t = std::min(std::max(t, dom_lo), dom_hi);
-        }
-        const double t_init = t;
+    // ACC1
+    if (a_min_ok) {
+        const double h3_acc1 = -(a0_a0 + af_af)/(2*jMax*aMin) + aMin/jMax + (vf - v0)/aMin;
+        const double t_min_acc1 = (aMin - a0)/jMax;
+        const double t_max_acc1 = (aMax - a0)/jMax;
+        const double t_max_acc1_ref = std::isfinite(t_max_acc1) ? std::abs(t_max_acc1) : 0.0;
 
-        // Triple Newton step (regarding pd) with domain guard and fallback to unrefined t
-        if (t > DBL_EPSILON) {
-            const double h5 = a0_p3 + 2*jMax*a0*v0;
-            double h1 = jMax*t;
-            double orig = -(h0_acc1/2 + h1*(h5 + a0*(aMin - 2*h1)*(aMin - h1) + a0_a0*(5*h1/2 - 2*aMin) + aMin*aMin*h1/2 + jMax*(h1/2 - aMin)*(h1*t + 2*v0)))/jMax;
-            double deriv = (aMin - a0 - h1)*(h2_acc1 + h1*(4*a0 - aMin + 2*h1));
-            if (std::isfinite(orig) && std::isfinite(deriv) && deriv != 0.0) {
-                const double t_step1 = t - std::min(orig / deriv, t);
-                if (std::isfinite(t_step1)) {
-                    t = (t_min_acc1 <= t_max_acc1 + tol_max) ? std::min(std::max(t_step1, dom_lo), dom_hi) : t_step1;
-                }
+        const double h0_acc1 = (a0_p4 - af_p4)/4 + 2*(af_p3 - a0_p3)*aMin/3 + (a0_a0 - af_af)*aMin*aMin/2 + jMax*(af_af*vf + a0_a0*v0 + 2*aMin*(jMax*pd - a0*v0 - af*vf) + aMin*aMin*(v0 + vf) + jMax*(v0_v0 - vf_vf));
+        const double h2_acc1 = a0_a0 - a0*aMin + 2*jMax*v0;
 
-                h1 = jMax*t;
-                orig = -(h0_acc1/2 + h1*(h5 + a0*(aMin - 2*h1)*(aMin - h1) + a0_a0*(5*h1/2 - 2*aMin) + aMin*aMin*h1/2 + jMax*(h1/2 - aMin)*(h1*t + 2*v0)))/jMax;
+        std::array<double, 4> polynom_acc1;
+        polynom_acc1[0] = 2*(2*a0 - aMin)/jMax;
+        polynom_acc1[1] = (5*a0_a0 + aMin*(aMin - 6*a0) + 2*jMax*v0)/jMax_jMax;
+        polynom_acc1[2] = 2*(a0 - aMin)*h2_acc1/(jMax_jMax*jMax);
+        polynom_acc1[3] = h0_acc1/(jMax_jMax*jMax_jMax);
 
-                if (std::isfinite(orig) && std::abs(orig) > 1e-9) {
-                    deriv = (aMin - a0 - h1)*(h2_acc1 + h1*(4*a0 - aMin + 2*h1));
-                    if (std::isfinite(deriv) && deriv != 0.0) {
-                        const double t_step2 = t - orig / deriv;
-                        if (std::isfinite(t_step2)) {
-                            t = (t_min_acc1 <= t_max_acc1 + tol_max) ? std::min(std::max(t_step2, dom_lo), dom_hi) : t_step2;
-                        }
+        auto roots_acc1 = roots::solve_quart_monic(polynom_acc1);
+        for (double t: roots_acc1) {
+            const double tol_min = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc1), t_max_acc1_ref);
+            const double tol_max = tol_min;
+            if (t < t_min_acc1 - tol_min || t > t_max_acc1 + tol_max) {
+                continue;
+            }
+            const double dom_lo = std::max(0.0, t_min_acc1);
+            const double dom_hi = std::max(0.0, t_max_acc1);
+            if (t_min_acc1 <= t_max_acc1 + tol_max) {
+                t = std::min(std::max(t, dom_lo), dom_hi);
+            }
+            const double t_init = t;
 
-                        h1 = jMax*t;
-                        orig = -(h0_acc1/2 + h1*(h5 + a0*(aMin - 2*h1)*(aMin - h1) + a0_a0*(5*h1/2 - 2*aMin) + aMin*aMin*h1/2 + jMax*(h1/2 - aMin)*(h1*t + 2*v0)))/jMax;
+            // Triple Newton step (regarding pd) with domain guard and fallback to unrefined t
+            if (t > DBL_EPSILON) {
+                const double h5 = a0_p3 + 2*jMax*a0*v0;
+                double h1 = jMax*t;
+                double orig = -(h0_acc1/2 + h1*(h5 + a0*(aMin - 2*h1)*(aMin - h1) + a0_a0*(5*h1/2 - 2*aMin) + aMin*aMin*h1/2 + jMax*(h1/2 - aMin)*(h1*t + 2*v0)))/jMax;
+                double deriv = (aMin - a0 - h1)*(h2_acc1 + h1*(4*a0 - aMin + 2*h1));
+                if (std::isfinite(orig) && std::isfinite(deriv) && deriv != 0.0) {
+                    const double t_step1 = t - std::min(orig / deriv, t);
+                    if (std::isfinite(t_step1)) {
+                        t = (t_min_acc1 <= t_max_acc1 + tol_max) ? std::min(std::max(t_step1, dom_lo), dom_hi) : t_step1;
+                    }
 
-                        if (std::isfinite(orig) && std::abs(orig) > 1e-9) {
-                            deriv = (aMin - a0 - h1)*(h2_acc1 + h1*(4*a0 - aMin + 2*h1));
-                            if (std::isfinite(deriv) && deriv != 0.0) {
-                                const double t_step3 = t - orig / deriv;
-                                if (std::isfinite(t_step3)) {
-                                    t = (t_min_acc1 <= t_max_acc1 + tol_max) ? std::min(std::max(t_step3, dom_lo), dom_hi) : t_step3;
+                    h1 = jMax*t;
+                    orig = -(h0_acc1/2 + h1*(h5 + a0*(aMin - 2*h1)*(aMin - h1) + a0_a0*(5*h1/2 - 2*aMin) + aMin*aMin*h1/2 + jMax*(h1/2 - aMin)*(h1*t + 2*v0)))/jMax;
+
+                    if (std::isfinite(orig) && std::abs(orig) > 1e-9) {
+                        deriv = (aMin - a0 - h1)*(h2_acc1 + h1*(4*a0 - aMin + 2*h1));
+                        if (std::isfinite(deriv) && deriv != 0.0) {
+                            const double t_step2 = t - orig / deriv;
+                            if (std::isfinite(t_step2)) {
+                                t = (t_min_acc1 <= t_max_acc1 + tol_max) ? std::min(std::max(t_step2, dom_lo), dom_hi) : t_step2;
+                            }
+
+                            h1 = jMax*t;
+                            orig = -(h0_acc1/2 + h1*(h5 + a0*(aMin - 2*h1)*(aMin - h1) + a0_a0*(5*h1/2 - 2*aMin) + aMin*aMin*h1/2 + jMax*(h1/2 - aMin)*(h1*t + 2*v0)))/jMax;
+
+                            if (std::isfinite(orig) && std::abs(orig) > 1e-9) {
+                                deriv = (aMin - a0 - h1)*(h2_acc1 + h1*(4*a0 - aMin + 2*h1));
+                                if (std::isfinite(deriv) && deriv != 0.0) {
+                                    const double t_step3 = t - orig / deriv;
+                                    if (std::isfinite(t_step3)) {
+                                        t = (t_min_acc1 <= t_max_acc1 + tol_max) ? std::min(std::max(t_step3, dom_lo), dom_hi) : t_step3;
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        auto try_acc1 = [&](double tc) -> bool {
-            const double t_ref_acc1 = std::max({std::abs(tc), std::abs(aMin/jMax), std::abs(t_max_acc1)});
-            profile->t[0] = clamp_tiny_neg_t(tc, t_ref_acc1, jMax);
-            profile->t[1] = 0;
-            profile->t[2] = clamp_tiny_neg_t((a0 - aMin)/jMax + tc, t_ref_acc1, jMax);
-            profile->t[3] = 0;
-            profile->t[4] = 0;
-            profile->t[5] = h3_acc1 - (2*a0 + jMax*tc)*tc/aMin;
-            profile->t[6] = clamp_tiny_neg_t((af - aMin)/jMax, std::max(std::abs(af), std::abs(aMin))/jMax, jMax);
-
-            return profile->check<ControlSigns::UDDU, ReachedLimits::ACC1, true>(jMax, vMax, vMin, aMax, aMin);
-        };
-
-        if (try_acc1(t) || (std::abs(t - t_init) > 1e-6 * std::max({std::abs(t_init), std::abs(t_max_acc1), std::abs(aMin / jMax)}) && try_acc1(t_init))) {
-            add_profile(profile);
-            if (return_after_found) {
-                return;
-            }
-        }
-    }
-
-    // Exact boundary recovery for t[0]==0 (t = 0), t[2]==0 (t = t_min_acc1), and a[1]==aMax (t = t_max_acc1) against FMA/1-ULP root sign drift
-    if (aMin != 0.0) {
-        const double tol_acc1 = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc1), std::abs(t_max_acc1));
-        if (t_min_acc1 <= t_max_acc1 + tol_acc1 && t_max_acc1 >= -tol_acc1) {
-            const double ref_t_acc1 = std::max({std::abs(t_min_acc1), std::abs(t_max_acc1), std::abs(aMin / jMax)});
-            const double ref_t2_acc1 = ref_t_acc1 * ref_t_acc1;
-            const double val_tol_acc1 = 1e-5 * (ref_t2_acc1 * ref_t2_acc1 + std::abs(polynom_acc1[0]) * ref_t2_acc1 * ref_t_acc1 + std::abs(polynom_acc1[1]) * ref_t2_acc1 + std::abs(polynom_acc1[2]) * ref_t_acc1);
-            auto try_acc1_boundary = [&](double t_b, double t0_b, double t2_b) -> bool {
-                const double val = (((t_b + polynom_acc1[0]) * t_b + polynom_acc1[1]) * t_b + polynom_acc1[2]) * t_b + polynom_acc1[3];
-                if (!(std::abs(val) <= val_tol_acc1)) {
-                    return false;
-                }
-                const double t_ref_acc1 = std::max({std::abs(t_b), std::abs(aMin/jMax), std::abs(t_max_acc1)});
-                const double t2_c = clamp_tiny_neg_t(t2_b, t_ref_acc1, jMax);
-                const double t5_c = h3_acc1 - (2*a0 + jMax*t_b)*t_b/aMin;
-                const double t6_c = clamp_tiny_neg_t((af - aMin)/jMax, std::max(std::abs(af), std::abs(aMin))/jMax, jMax);
-                if (t0_b < 0.0 || t2_c < 0.0 || t5_c < std::numeric_limits<double>::epsilon() || t6_c < 0.0) {
-                    return false;
-                }
-                profile->t[0] = t0_b;
+            auto try_acc1 = [&](double tc) -> bool {
+                const double t_ref_acc1 = std::max({std::abs(tc), std::abs(aMin/jMax), t_max_acc1_ref});
+                profile->t[0] = clamp_tiny_neg_t(tc, t_ref_acc1, jMax);
                 profile->t[1] = 0;
-                profile->t[2] = t2_c;
+                profile->t[2] = clamp_tiny_neg_t((a0 - aMin)/jMax + tc, t_ref_acc1, jMax);
                 profile->t[3] = 0;
                 profile->t[4] = 0;
-                profile->t[5] = t5_c;
-                profile->t[6] = t6_c;
+                profile->t[5] = h3_acc1 - (2*a0 + jMax*tc)*tc/aMin;
+                profile->t[6] = clamp_tiny_neg_t((af - aMin)/jMax, std::max(std::abs(af), std::abs(aMin))/jMax, jMax);
 
-                if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC1, true>(jMax, vMax, vMin, aMax, aMin)
-                    && !has_dup_time_dir(profile->t_sum.back(), profile->direction)) {
-                    add_profile(profile);
-                    return return_after_found;
-                }
-                return false;
+                return profile->check<ControlSigns::UDDU, ReachedLimits::ACC1, true>(jMax, vMax, vMin, aMax, aMin);
             };
-            if (t_min_acc1 <= tol_acc1) {
-                if (try_acc1_boundary(0.0, 0.0, (a0 - aMin)/jMax)) {
+
+            if (try_acc1(t) || (std::abs(t - t_init) > 1e-6 * std::max({std::abs(t_init), t_max_acc1_ref, std::abs(aMin / jMax)}) && try_acc1(t_init))) {
+                add_profile(profile);
+                if (return_after_found) {
                     return;
                 }
             }
-            if (t_min_acc1 > 0.0) {
-                if (try_acc1_boundary(t_min_acc1, t_min_acc1, 0.0)) {
-                    return;
+        }
+
+        // Exact boundary recovery for t[0]==0 (t = 0), t[2]==0 (t = t_min_acc1), and a[1]==aMax (t = t_max_acc1) against FMA/1-ULP root sign drift
+        if (aMin != 0.0) {
+            const double tol_acc1 = 16.0 * DBL_EPSILON * std::max(std::abs(t_min_acc1), t_max_acc1_ref);
+            if (t_min_acc1 <= t_max_acc1 + tol_acc1 && t_max_acc1 >= -tol_acc1) {
+                const double ref_t_acc1 = std::max({std::abs(t_min_acc1), t_max_acc1_ref, std::abs(aMin / jMax)});
+                const double ref_t2_acc1 = ref_t_acc1 * ref_t_acc1;
+                const double val_tol_acc1 = 1e-5 * (ref_t2_acc1 * ref_t2_acc1 + std::abs(polynom_acc1[0]) * ref_t2_acc1 * ref_t_acc1 + std::abs(polynom_acc1[1]) * ref_t2_acc1 + std::abs(polynom_acc1[2]) * ref_t_acc1);
+                auto try_acc1_boundary = [&](double t_b, double t0_b, double t2_b) -> bool {
+                    const double val = (((t_b + polynom_acc1[0]) * t_b + polynom_acc1[1]) * t_b + polynom_acc1[2]) * t_b + polynom_acc1[3];
+                    if (!(std::abs(val) <= val_tol_acc1)) {
+                        return false;
+                    }
+                    const double t_ref_acc1 = std::max({std::abs(t_b), std::abs(aMin/jMax), t_max_acc1_ref});
+                    const double t2_c = clamp_tiny_neg_t(t2_b, t_ref_acc1, jMax);
+                    const double t5_c = h3_acc1 - (2*a0 + jMax*t_b)*t_b/aMin;
+                    const double t6_c = clamp_tiny_neg_t((af - aMin)/jMax, std::max(std::abs(af), std::abs(aMin))/jMax, jMax);
+                    if (t0_b < 0.0 || t2_c < 0.0 || t5_c < std::numeric_limits<double>::epsilon() || t6_c < 0.0) {
+                        return false;
+                    }
+                    profile->t[0] = t0_b;
+                    profile->t[1] = 0;
+                    profile->t[2] = t2_c;
+                    profile->t[3] = 0;
+                    profile->t[4] = 0;
+                    profile->t[5] = t5_c;
+                    profile->t[6] = t6_c;
+
+                    if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC1, true>(jMax, vMax, vMin, aMax, aMin)
+                        && !has_dup_time_dir(profile->t_sum.back(), profile->direction)) {
+                        add_profile(profile);
+                        return return_after_found;
+                    }
+                    return false;
+                };
+                if (t_min_acc1 <= tol_acc1) {
+                    if (try_acc1_boundary(0.0, 0.0, (a0 - aMin)/jMax)) {
+                        return;
+                    }
                 }
-            }
-            if (t_max_acc1 > 0.0) {
-                try_acc1_boundary(t_max_acc1, t_max_acc1, (aMax - aMin)/jMax);
+                if (t_min_acc1 > 0.0) {
+                    if (try_acc1_boundary(t_min_acc1, t_min_acc1, 0.0)) {
+                        return;
+                    }
+                }
+                if (t_max_acc1 > 0.0 && std::isfinite(t_max_acc1)) {
+                    try_acc1_boundary(t_max_acc1, t_max_acc1, (aMax - aMin)/jMax);
+                }
             }
         }
     }
@@ -638,6 +668,10 @@ void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, doub
 
 void PositionThirdOrderStep1::time_acc1_vel_two_step(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax) const {
     if (vMax == 0.0) {
+        return;
+    }
+    const double lim_max = std::max({std::abs(vMax), std::abs(aMin), std::abs(jMax), std::abs(a0), std::abs(af), std::abs(v0), std::abs(vf), std::abs(pd)});
+    if (!(lim_max < 1e50)) {
         return;
     }
 
@@ -655,6 +689,13 @@ void PositionThirdOrderStep1::time_acc1_vel_two_step(ProfileIter& profile, doubl
 }
 
 void PositionThirdOrderStep1::time_acc0_two_step(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax) const {
+    const double base_max = std::max({std::abs(jMax), std::abs(a0), std::abs(af), std::abs(v0), std::abs(vf), std::abs(pd)});
+    if (!(base_max < 1e48)) {
+        return;
+    }
+    const bool a_max_ok = (std::abs(aMax) < 1e48);
+    const bool a_min_ok = (std::abs(aMin) < 1e48);
+
     // Two step
     if (a0 != 0.0) {
         profile->t[0] = 0;
@@ -672,7 +713,7 @@ void PositionThirdOrderStep1::time_acc0_two_step(ProfileIter& profile, double vM
     }
 
     // Three step - Removed pf
-    {
+    if (a_max_ok) {
         profile->t[0] = (-a0 + aMax)/jMax;
         profile->t[1] = (a0_a0 + af_af - 2*aMax*aMax + 2*jMax*(vf - v0))/(2*aMax*jMax);
         profile->t[2] = (-af + aMax)/jMax;
@@ -709,7 +750,7 @@ void PositionThirdOrderStep1::time_acc0_two_step(ProfileIter& profile, double vM
     }
 
     // Three step - t=(aMax - aMin)/jMax
-    {
+    if (a_max_ok && a_min_ok) {
         const double t = (aMax - aMin)/jMax;
 
         profile->t[0] = (-a0 + aMax)/jMax;
@@ -731,8 +772,16 @@ void PositionThirdOrderStep1::time_vel_two_step(ProfileIter& profile, double vMa
     if (vMax == 0.0) {
         return;
     }
+    const double lim_max = std::max({std::abs(vMax), std::abs(jMax), std::abs(a0), std::abs(af), std::abs(v0), std::abs(vf), std::abs(pd)});
+    if (!(lim_max < 1e50)) {
+        return;
+    }
 
-    const double h1 = std::sqrt(af_af/(2*jMax_jMax) + (vMax - vf)/jMax);
+    const double h1_sq = af_af/(2*jMax_jMax) + (vMax - vf)/jMax;
+    if (!(h1_sq >= 0.0 && std::isfinite(h1_sq))) {
+        return;
+    }
+    const double h1 = std::sqrt(h1_sq);
 
     // Four step
     {
@@ -770,6 +819,11 @@ void PositionThirdOrderStep1::time_vel_two_step(ProfileIter& profile, double vMa
 }
 
 void PositionThirdOrderStep1::time_none_two_step(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax) const {
+    const double lim_max = std::max({std::abs(a0), std::abs(af), std::abs(jMax), std::abs(v0), std::abs(vf)});
+    if (!(lim_max < 1e150)) {
+        return;
+    }
+
     // Two step (t[6] == 0)
     const double disc_ref = 0.5 * (a0_a0 + af_af) + std::abs(jMax * (vf - v0));
     {
@@ -848,7 +902,15 @@ bool PositionThirdOrderStep1::time_all_single_step(Profile* profile, double vMax
     profile->t[6] = 0;
 
     if (std::abs(a0) > DBL_EPSILON) {
-        const double q = std::sqrt(2*a0*pd + v0_v0);
+        const double term_ap = 2*a0*pd;
+        if (!std::isfinite(term_ap) || !std::isfinite(v0_v0)) {
+            return false;
+        }
+        const double q_sq = term_ap + v0_v0;
+        if (!(q_sq >= 0.0 && std::isfinite(q_sq))) {
+            return false;
+        }
+        const double q = std::sqrt(q_sq);
 
         // Solution 1
         profile->t[3] = (-v0 + q) / a0;
