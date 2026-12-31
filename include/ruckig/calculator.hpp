@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstddef>
+#include <type_traits>
+
 #include <ruckig/calculator_target.hpp>
 #include <ruckig/input_parameter.hpp>
 #include <ruckig/trajectory.hpp>

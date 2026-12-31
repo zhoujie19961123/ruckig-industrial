@@ -62,7 +62,9 @@ private:
         double v_max, v_min, a_max, a_min, j_max;
         uint8_t ci;
         uint8_t enabled;
+        uint8_t pad[6];
     };
+    static_assert(sizeof(DofStep1Key) == 11 * sizeof(double) + 8 && std::is_trivially_copyable<DofStep1Key>::value, "DofStep1Key layout");
 
     StandardVector<DofStep1Key, DOFs> cached_s1_key;
     StandardVector<uint8_t, DOFs> cached_s1_valid;
@@ -165,13 +167,20 @@ private:
 
     //! Check whether a DoF is strictly zero-limited (single-step only, no scaling fallback)
     inline bool is_dof_strictly_zero_limited(size_t dof, const InputParameter<DOFs, CustomVector>& inp) const {
-        if (inp.max_acceleration[dof] == 0.0 || inp_min_acceleration[dof] == 0.0 || inp.max_jerk[dof] == 0.0) {
+        if (inp.max_jerk[dof] == 0.0) {
             return true;
         }
         if (inp_per_dof_control_interface[dof] == ControlInterface::Position) {
-            return inp.max_velocity[dof] == 0.0 && inp_min_velocity[dof] == 0.0;
+            const bool v_both_zero = (inp.max_velocity[dof] == 0.0 && inp_min_velocity[dof] == 0.0);
+            if (!std::isinf(inp.max_jerk[dof])) {
+                return inp.max_acceleration[dof] == 0.0 || inp_min_acceleration[dof] == 0.0 || v_both_zero;
+            } else if (!std::isinf(inp.max_acceleration[dof])) {
+                return v_both_zero || (inp.max_acceleration[dof] == 0.0 && inp_min_acceleration[dof] == 0.0);
+            } else {
+                return v_both_zero;
+            }
         }
-        return false;
+        return inp.max_acceleration[dof] == 0.0 && inp_min_acceleration[dof] == 0.0;
     }
 
     //! Compute power-of-2 spatial and time scales for a DoF under large/tiny units or extreme characteristic times
@@ -242,7 +251,7 @@ private:
                 const double v_noise = 16.0 * eps * (v_pos ? v_lim : 0.0);
                 const double a_noise = 16.0 * eps * (a_pos ? a_lim : 0.0);
                 if (dist > 16.0 * eps * p_abs || v0_abs > v_noise || vf_abs > v_noise || a0_abs > a_noise || af_abs > a_noise) {
-                    if (!is_dof_zero_limited(dof, inp)) {
+                    if (!is_dof_strictly_zero_limited(dof, inp)) {
                         const double t_d = std::max({
                             v_pos ? (dist / v_lim) : 0.0,
                             a_pos ? std::sqrt(dist / a_lim) : 0.0,
@@ -306,7 +315,7 @@ private:
                 const double v_abs = std::max(v0_abs, vf_abs);
                 const double a_noise = 16.0 * eps * (a_pos ? a_lim : 0.0);
                 if (vd > 16.0 * eps * v_abs || a0_abs > a_noise || af_abs > a_noise) {
-                    if (!is_dof_zero_limited(dof, inp)) {
+                    if (!is_dof_strictly_zero_limited(dof, inp)) {
                         const double t_v = std::max({
                             a_pos ? (vd / a_lim) : 0.0,
                             j_pos ? std::sqrt(vd / j_lim) : 0.0
@@ -510,8 +519,8 @@ private:
                         || p_sc.limits == Profile::ReachedLimits::ACC1_VEL
                         || p_sc.limits == Profile::ReachedLimits::VEL
                     );
-                    const double v_init_max = (p_base.a[0] > 0.0 && jMax > 0.0) ? (p_base.v[0] + (p_base.a[0] * p_base.a[0]) / (2.0 * jMax)) : p_base.v[0];
-                    const double v_init_min = (p_base.a[0] < 0.0 && jMax > 0.0) ? (p_base.v[0] - (p_base.a[0] * p_base.a[0]) / (2.0 * jMax)) : p_base.v[0];
+                    const double v_init_max = (p_base.a[0] > 0.0 && jMax > 0.0) ? (p_base.v[0] + 0.5 * p_base.a[0] * (p_base.a[0] / jMax)) : p_base.v[0];
+                    const double v_init_min = (p_base.a[0] < 0.0 && jMax > 0.0) ? (p_base.v[0] - 0.5 * p_base.a[0] * (p_base.a[0] / jMax)) : p_base.v[0];
                     const double v_upp_01 = std::max(vMax, v_init_max) + v_tol_lim;
                     const double v_low_01 = std::min(vMin, v_init_min) - v_tol_lim;
 
@@ -532,7 +541,7 @@ private:
                             p_out.a[3] = 0.0;
                         }
                         if (p_out.a[i + 1] * p_out.a[i] < 0.0 && p_out.j[i] != 0.0) {
-                            const double v_a_zero = p_out.v[i] - (p_out.a[i] * p_out.a[i]) / (2.0 * p_out.j[i]);
+                            const double v_a_zero = p_out.v[i] + 0.5 * p_out.a[i] * (-p_out.a[i] / p_out.j[i]);
                             if (i > 1) {
                                 if (v_a_zero > vMax + v_tol_lim || v_a_zero < vMin - v_tol_lim) {
                                     return false;
@@ -942,7 +951,7 @@ private:
     }
 
     //! Cold-path Step 1 refinement when Step 2 fails on a DoF whose Step 1 missed a blocking interval
-    //! Caller passes p_base backed by traj.profiles[0][dof] (aliased outside block) to avoid stack-copying Profile
+    //! Caller passes p_base backed by work_profiles[dof] (aliased outside block) to avoid stack-copying Profile
     RUCKIG_NOINLINE bool refine_step1_block(
         size_t dof,
         const InputParameter<DOFs, CustomVector>& inp,
@@ -1833,15 +1842,15 @@ private:
             const double v0_b = p_anchor_storage.v[0];
             const double a0_b = p_anchor_storage.a[0];
             if (a0_b > 0.0 && std::isfinite(eff.vMax)) {
-                const double v_init_max_eff = v0_b + (a0_b * a0_b) / (2.0 * eff.jMax);
-                const double v_init_max_orig = (j_orig > 0.0 && std::isfinite(j_orig)) ? (v0_b + (a0_b * a0_b) / (2.0 * j_orig)) : v0_b;
+                const double v_init_max_eff = v0_b + 0.5 * a0_b * (a0_b / eff.jMax);
+                const double v_init_max_orig = (j_orig > 0.0 && std::isfinite(j_orig)) ? (v0_b + 0.5 * a0_b * (a0_b / j_orig)) : v0_b;
                 const double v_bound = std::max(eff.vMax, v_init_max_orig);
                 if (v_init_max_eff > v_bound + 1e-12 * std::max(1.0, std::abs(v_bound))) {
                     return PhaseSyncStatus::NotApplied;
                 }
             } else if (a0_b < 0.0 && std::isfinite(eff.vMin)) {
-                const double v_init_min_eff = v0_b - (a0_b * a0_b) / (2.0 * eff.jMax);
-                const double v_init_min_orig = (j_orig > 0.0 && std::isfinite(j_orig)) ? (v0_b - (a0_b * a0_b) / (2.0 * j_orig)) : v0_b;
+                const double v_init_min_eff = v0_b - 0.5 * a0_b * (a0_b / eff.jMax);
+                const double v_init_min_orig = (j_orig > 0.0 && std::isfinite(j_orig)) ? (v0_b - 0.5 * a0_b * (a0_b / j_orig)) : v0_b;
                 const double v_bound = std::min(eff.vMin, v_init_min_orig);
                 if (v_init_min_eff < v_bound - 1e-12 * std::max(1.0, std::abs(v_bound))) {
                     return PhaseSyncStatus::NotApplied;
@@ -1953,6 +1962,27 @@ private:
         return false;
     }
 
+    inline void init_scratch_buffers() {
+        if (!cached_s1_key.empty()) {
+            std::memset(cached_s1_key.data(), 0, cached_s1_key.size() * sizeof(DofStep1Key));
+        }
+        for (size_t dof = 0; dof < degrees_of_freedom; ++dof) {
+            Profile& p = work_profiles[dof];
+            p.brake.duration = 0.0;
+            p.brake.t = {0.0, 0.0};
+            p.brake.j = {0.0, 0.0};
+            p.brake.a = {0.0, 0.0};
+            p.brake.v = {0.0, 0.0};
+            p.brake.p = {0.0, 0.0};
+            p.accel.duration = 0.0;
+            p.accel.t = {0.0, 0.0};
+            p.accel.j = {0.0, 0.0};
+            p.accel.a = {0.0, 0.0};
+            p.accel.v = {0.0, 0.0};
+            p.accel.p = {0.0, 0.0};
+        }
+    }
+
 public:
     size_t degrees_of_freedom;
 
@@ -1961,6 +1991,7 @@ public:
         cached_s1_valid.fill(0);
         cached_s2_valid.fill(0);
         s1_hit_this_call.fill(0);
+        init_scratch_buffers();
     }
 
     template<size_t D = DOFs, typename std::enable_if<(D == 0), int>::type = 0>
@@ -1984,6 +2015,7 @@ public:
         pd.resize(dofs);
         possible_t_syncs.resize(3*dofs+1);
         idx.resize(3*dofs+1);
+        init_scratch_buffers();
     }
 
     //! Reset cached per-DoF Step 1 / Step 2 results
@@ -2023,10 +2055,14 @@ public:
                 p.brake.t = {0.0, 0.0};
                 p.brake.j = {0.0, 0.0};
                 p.brake.a = {0.0, 0.0};
+                p.brake.v = {0.0, 0.0};
+                p.brake.p = {0.0, 0.0};
                 p.accel.duration = 0.0;
                 p.accel.t = {0.0, 0.0};
                 p.accel.j = {0.0, 0.0};
                 p.accel.a = {0.0, 0.0};
+                p.accel.v = {0.0, 0.0};
+                p.accel.p = {0.0, 0.0};
                 p.direction = Profile::Direction::UP;
                 p.limits = Profile::ReachedLimits::NONE;
                 p.control_signs = Profile::ControlSigns::UDDU;
@@ -2059,7 +2095,7 @@ public:
                 spatial_scale[dof] = cached_s1_spatial_scale[dof];
                 time_scale[dof] = cached_s1_time_scale[dof];
                 if constexpr (return_error_at_maximal_duration) {
-                    if (blocks[dof].p_min.brake.duration > 7.6e3 || blocks[dof].t_min > 7.6e3) {
+                    if (!(blocks[dof].p_min.brake.duration <= 7.6e3) || !(blocks[dof].t_min <= 7.6e3)) {
                         cached_s1_valid[dof] = 0;
                         cached_s2_valid[dof] = 0;
                         s1_hit_this_call[dof] = 0;
@@ -2094,6 +2130,8 @@ public:
                         p.brake.t = {0.0, 0.0};
                         p.brake.j = {0.0, 0.0};
                         p.brake.a = {0.0, 0.0};
+                        p.brake.v = {0.0, 0.0};
+                        p.brake.p = {0.0, 0.0};
                     }
                     p.set_boundary(inp.current_position[dof], inp.current_velocity[dof], inp.current_acceleration[dof], inp.target_position[dof], inp.target_velocity[dof], inp.target_acceleration[dof]);
                 } break;
@@ -2104,6 +2142,11 @@ public:
                     } else {
                         p.brake.get_second_order_velocity_brake_trajectory();
                         p.brake.duration = 0.0;
+                        p.brake.t = {0.0, 0.0};
+                        p.brake.j = {0.0, 0.0};
+                        p.brake.a = {0.0, 0.0};
+                        p.brake.v = {0.0, 0.0};
+                        p.brake.p = {0.0, 0.0};
                         // p.accel.get_second_order_velocity_brake_trajectory();
                     }
                     p.set_boundary_for_velocity(inp.current_position[dof], inp.current_velocity[dof], inp.current_acceleration[dof], inp.target_velocity[dof], inp.target_acceleration[dof]);
@@ -2120,9 +2163,15 @@ public:
             }
 
             if constexpr (return_error_at_maximal_duration) {
-                if (p.brake.duration > 7.6e3) {
+                if (!(p.brake.duration <= 7.6e3)) {
                     return Result::ErrorTrajectoryDuration;
                 }
+            }
+            if (!std::isfinite(p.brake.duration)) {
+                return Result::ErrorTrajectoryDuration;
+            }
+            if ((inp_per_dof_control_interface[dof] == ControlInterface::Position && !std::isfinite(p.p[0])) || !std::isfinite(p.v[0]) || !std::isfinite(p.a[0])) {
+                return Result::ErrorExecutionTimeCalculation;
             }
 
             const bool has_zero_limits = is_dof_zero_limited(dof, inp);
@@ -2153,12 +2202,12 @@ public:
             }
 
             if constexpr (return_error_at_maximal_duration) {
-                if (blocks[dof].t_min > 7.6e3) {
+                if (!(blocks[dof].t_min <= 7.6e3)) {
                     return Result::ErrorTrajectoryDuration;
                 }
             }
 
-            cached_s1_key[dof] = s1_key;
+            std::memcpy(&cached_s1_key[dof], &s1_key, sizeof(DofStep1Key));
             cached_s1_spatial_scale[dof] = spatial_scale[dof];
             cached_s1_time_scale[dof] = time_scale[dof];
             cached_s1_valid[dof] = 1;
@@ -2174,7 +2223,7 @@ public:
             }
             const double total_duration = blocks[0].t_min;
             if constexpr (return_error_at_maximal_duration) {
-                if (total_duration > 7.6e3) {
+                if (!(total_duration <= 7.6e3)) {
                     return Result::ErrorTrajectoryDuration;
                 }
             }
@@ -2236,7 +2285,7 @@ public:
 
             double total_duration = t_sync;
             if constexpr (return_error_at_maximal_duration) {
-                if (total_duration > 7.6e3) {
+                if (!(total_duration <= 7.6e3)) {
                     return Result::ErrorTrajectoryDuration;
                 }
             }
@@ -2289,7 +2338,7 @@ public:
                             }
 
                             if constexpr (return_error_at_maximal_duration) {
-                                if (t_dof > 7.6e3) {
+                                if (!(t_dof <= 7.6e3)) {
                                     return Result::ErrorTrajectoryDuration;
                                 }
                             }
@@ -2317,8 +2366,10 @@ public:
                                     cached_s2_valid[dof] = 0;
                                     p.set_boundary(blocks[dof].p_min);
                                     if (solve_step2(dof, inp, p, t_profile_dof)) {
-                                        cached_s2_t_profile[dof] = t_profile_dof;
-                                        cached_s2_valid[dof] = 1;
+                                        if (cached_s1_valid[dof]) {
+                                            cached_s2_t_profile[dof] = t_profile_dof;
+                                            cached_s2_valid[dof] = 1;
+                                        }
                                         solved_none = true;
                                     } else if (none_attempt == 0 && !is_dof_strictly_zero_limited(dof, inp) && (!blocks[dof].a || !blocks[dof].b)) {
                                         cached_s1_valid[dof] = 0;
@@ -2358,7 +2409,7 @@ public:
             }
 
             if constexpr (return_error_at_maximal_duration) {
-                if (total_duration > 7.6e3) {
+                if (!(total_duration <= 7.6e3)) {
                     return Result::ErrorTrajectoryDuration;
                 }
             }
@@ -2450,8 +2501,10 @@ public:
                     p.set_boundary(blocks[dof].p_min);
                     found_time_synchronization = solve_step2(dof, inp, p, t_profile);
                     if (found_time_synchronization) {
-                        cached_s2_t_profile[dof] = t_profile;
-                        cached_s2_valid[dof] = 1;
+                        if (cached_s1_valid[dof]) {
+                            cached_s2_t_profile[dof] = t_profile;
+                            cached_s2_valid[dof] = 1;
+                        }
                     }
                 }
                 if (!found_time_synchronization) {

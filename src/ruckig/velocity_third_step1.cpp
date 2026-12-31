@@ -24,13 +24,13 @@ VelocityThirdOrderStep1::VelocityThirdOrderStep1(double v0, double a0, double vf
 }
 
 void VelocityThirdOrderStep1::time_acc0(ProfileIter& profile, double aMax, double aMin, double jMax, bool) const {
-    if (aMax == 0.0) {
+    if (aMax == 0.0 || jMax == 0.0 || !std::isfinite(aMax) || !std::isfinite(jMax)) {
         return;
     }
 
     const double t_ref = std::abs(aMax / jMax);
     profile->t[0] = clamp_tiny_neg((-a0 + aMax)/jMax, t_ref, jMax);
-    profile->t[1] = (a0*a0 + af*af)/(2*aMax*jMax) - aMax/jMax + vd/aMax;
+    profile->t[1] = 0.5 * (a0 / aMax) * (a0 / jMax) + 0.5 * (af / aMax) * (af / jMax) - aMax / jMax + vd / aMax;
     profile->t[2] = clamp_tiny_neg((-af + aMax)/jMax, t_ref, jMax);
     profile->t[3] = 0;
     profile->t[4] = 0;
@@ -44,8 +44,19 @@ void VelocityThirdOrderStep1::time_acc0(ProfileIter& profile, double aMax, doubl
 }
 
 void VelocityThirdOrderStep1::time_none(ProfileIter& profile, double aMax, double aMin, double jMax, bool return_after_found) const {
-    const double h1_sq = (a0*a0 + af*af)/2 + jMax*vd;
-    const double h1_ref = (a0*a0 + af*af)/2 + std::abs(jMax*vd);
+    if (jMax == 0.0 || !std::isfinite(jMax)) {
+        return;
+    }
+    const double a_term = 0.5 * (a0 * a0 + af * af);
+    const double jv_term = jMax * vd;
+    if (!std::isfinite(a_term) || !std::isfinite(jv_term)) {
+        return;
+    }
+    const double h1_sq = a_term + jv_term;
+    const double h1_ref = a_term + std::abs(jv_term);
+    if (!std::isfinite(h1_sq) || !std::isfinite(h1_ref)) {
+        return;
+    }
     const double h1_tol = 16.0 * DBL_EPSILON * h1_ref;
     if (h1_sq >= -h1_tol) {
         const double h1 = std::sqrt(h1_sq > 0.0 ? h1_sq : 0.0);
@@ -176,10 +187,10 @@ return_block:
 
         bool bounded_above {false};
         if (_aMin == 0.0 && _aMax > 0.0) {
-            const double dv_stop_go = (a0 * a0 + af * af) / (2.0 * _jMax);
+            const double dv_stop_go = 0.5 * a0 * (a0 / _jMax) + 0.5 * af * (af / _jMax);
             bounded_above = (vd < dv_stop_go - 1e-12 * std::max(1.0, dv_stop_go));
         } else if (_aMax == 0.0 && _aMin < 0.0) {
-            const double dv_stop_go = -(a0 * a0 + af * af) / (2.0 * _jMax);
+            const double dv_stop_go = -(0.5 * a0 * (a0 / _jMax) + 0.5 * af * (af / _jMax));
             bounded_above = (vd > dv_stop_go + 1e-12 * std::max(1.0, -dv_stop_go));
         }
         if (bounded_above) {

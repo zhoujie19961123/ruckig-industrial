@@ -9,7 +9,7 @@
 - **多轴严格时间同步**：支持 `Time` / `Phase` / `TimeIfNecessary` / `None` 策略与 `Continuous` / `Discrete` 离散化，恒频模式内置定步长计数消除长程累加漂移。
 - **工业级数值鲁棒性**：按轴自动进行 `(S, tau)` 2 的幂次归一化与尺度无关求根；Step 2 全部 18 处 `std::sqrt` 加域守卫使 `FE_INVALID` 归零（天机 14 轴 4 份真实 CSV `4,563 → 0`）；`t_min > 7.6e3` 早退止血 WCET；事务暂存保证计算失败绝不污染活动轨迹。
 - **高性能热路径**：支持原地零膨胀脏轴增量 `Step 1 + Step 2` 复用（冷热输出 `diff == 0.0`）、显式零比对推进接口 `Ruckig::advance(output)`、零分配裸指针 `Trajectory::at_time(time, p, v, a, len)`。
-- **嵌入式与 RTOS 友好**：默认静态库（C++17，无云端/网络依赖）；支持 `-fno-exceptions -fno-rtti`（`Ruckig<N>` 与 `Ruckig<0>`）；`15/15` 头文件独立自包含；全严格告警清零。
+- **嵌入式与 RTOS 友好**：默认静态库（C++17，无云端/网络依赖）；支持 `-fno-exceptions -fno-rtti`（`Ruckig<N>` 与 `Ruckig<0>`，`TIMING=0` 时零 `<chrono>`/`<iostream>` 依赖）；`15/15` 头文件独立自包含；C++20 `operator==` 完备、`uint64_t` 步数计数防 32 位回绕；全严格告警清零。
 - **多自由度与容器兼容**：同时支持固定维 `Ruckig<DOFs>` 与动态维 `Ruckig<DynamicDOFs>`，兼容 `Eigen` 及无 `.size()` 的自定义固定向量类型。
 
 ## 快速构建
@@ -118,7 +118,8 @@ if (otg.validate_input<false>(input)) {
 
 ## 质量验证与部署注意
 
-- **全量门禁与红队回归**：本轮完成深水红队 5 项真 Bug 外科修复（`position_third_step1/2.cpp` 按分支极大限幅 `FE_INVALID` 门控与 `vMax/aMax=+inf` 复验通过、`v_at_a_zero` `jMax=+Inf` 守卫、`Trajectory` 构造期零值初始化、`at_time(!isfinite)` 与 `step_output` 溢出事务守卫、`update/advance` 早退清零 `calculation_duration`）及 `RUCKIG_IS_TOP_LEVEL` 子目录隔离；`test-target 1000000` 全套构建（含新增 `redteam-hardening-regressions`，全部 **`28/28` 用例、`5,522,602 / 5,522,602` 断言通过**，`0` 告警）、`200k` 次随机 `feenableexcept(FE_INVALID)` 陷阱、`1.18M` 拍工业混合红队仿真、8 线程异构并发 `TSan`、`ASan+UBSan+float-divide-by-zero`、`-fno-exceptions -fno-rtti` 与热路径零堆分配全项通过。
+- **全量门禁与 10 智能体工业硬化**：已完成两轮红队/10 智能体全面 Review 修复（10 项公开 API 可达 P1 缺陷及多项 P2 工业硬化，覆盖 `time_acc0_two_step` 裸 `sqrt`、`DofStep1Key` padding UB、连乘下溢 div-by-zero、`quiet_NaN` `vmaxsd`、二阶/速度 `inf/inf`、`brake` 缩放与 `NaN`-proof `!(x <= 7.6e3)`、Step2 `tf` 上界/单侧门控/`eval_cruise` 放开 `±inf`、`position_second_step1` `p_slow`、`0.5*a*(a/j)`、`is_dof_strictly_zero_limited`、`BrakeProfile` 槽位清零、C++20 `operator==`、`CMAKE_SYSTEM_PROCESSOR`、CI `apt-get -y` 与示例加固）；`6/6` 套 `test-target 1000000` 全部 **`29/29` 用例、`5,522,751 / 5,522,751` 断言通过**（`0` 实质告警）；`15/15` 头文件自包含、`add_subdirectory` 隔离、`SHARED` 安装消费与 `7/7` 非 Eigen 示例全过；波次 3 复测实现 `0–3 DoF`/`59,223` `1D` **`FE_INVALID: 31+5 → 0`**、`2,825` 门控轰炸 **`fpe_hits: 101 → 0`** 与 `1e33→2e33` `-111` 断崖清零、`BRAKE fpe: 7 → 0`、`5`-profile 双阻塞 `372/0`、`4–14 DoF` **`staleBrk: 3,782/37,101 → 0`**、天机 4 CSV `3/3` 可行集 `100%`、`16–64 DoF` 零失败、`16T TSan 0 data race`、`-fno-exceptions` 稳态 `0` 堆分配。
+- **硬实时 `DynamicDOFs` 提示**：`DynamicDOFs` 可选字段（`min_velocity`/`min_acceleration`/`per_dof_*`）首次启用会产生堆分配，硬实时循环建议用固定维 `Ruckig<N>` 或初始化期预激活；详细部署与 RTOS 栈深说明见 [doc/USAGE.md](doc/USAGE.md) 与 [doc/INDUSTRIAL_DETAILS.md](doc/INDUSTRIAL_DETAILS.md)。
 - **上游输入钳位与外层保护**：送入 Ruckig 前请对 QP/MPC 残差做严格限幅钳位（否则返回 `-100`）；关节位置软限位与手腕差速耦合由上游安全滤波器处理。
 - **嵌入式线程栈选型**：计入约 `9 KiB` 求解栈深，`32 KiB` 栈限 `N <= 8`、`64 KiB` 栈 `N >= 16` 及 `128 KiB` 栈 `N >= 32` 建议使用堆/静态预分配或 `DynamicDOFs`。
 - **周期切换契约**：`Discrete` 模式下修改 `delta_time` 后须显式调用 `reset()`；逐拍变步长/抖动闭环请用 `Continuous`。

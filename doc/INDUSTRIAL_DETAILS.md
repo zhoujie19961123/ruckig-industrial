@@ -21,6 +21,7 @@
   - **显式零比对推进接口 `advance()` & 无状态零分配采样**：保持 `update()` 兼容，新增 `Ruckig::advance(output)`（跳过 `input != current_input` 与维度比对，复用段提示与定步长计数）、裸指针零分配 `Trajectory::at_time(time, p, v, a, len)` 及统一 `std::vector` 签名 `at_times`；
   - **`-fno-exceptions -fno-rtti` RTOS 适配与门禁清零**：`error.hpp` 定义 `RUCKIG_HAS_EXCEPTIONS` 打通无异常 `Ruckig<N>` 与 `Ruckig<0>`；`15/15` 头文件全部自包含（补齐 `output_parameter.hpp` 依赖）；`g++ 11` / `clang++ 14` 全严格告警（含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）清零；
   - **深水红队 5 项真 Bug 修复**：`position_third_step1.cpp` / `position_third_step2.cpp` 按分支实施极大限幅尺度门控（消除 `1e50..1e300` 下 `inf/inf` 与 `jMax^10` 溢出 → `FE_INVALID/SIGFPE`，并独立拆出 `j_safe/a_safe/v_safe` 与 `a_max_ok/a_min_ok` 确保 `vMax=+inf`、`aMax=+inf`、`vMax=aMax=+inf` 无回归复验通过）；`input_parameter.hpp` 的 `v_at_a_zero` 补 `!std::isfinite(j) || j == 0.0` 与 `|a0| > 1e150` 缩放（4 处校验补 `std::isfinite(jMax)`）；`Trajectory` 构造期显式零值初始化 `profiles[0]`/`independent_min_durations`（消除固定维未初始化读 UB 且不引入热路径清零开销）；`Trajectory::state_to_integrate_from_impl` 改用 `!std::isfinite(time)` 拦截 `±Inf`（消除 `+Inf * 0.0 = NaN`）且 `Ruckig::step_output` 对累加后 `next_time` 验有限度再提交；`update()`/`advance()` 入口统一清零 `output.calculation_duration`（杜绝早退残留旧值）；同步加固 `DynamicDOFs` `pass_to_input` 维度保护、`to_string()`（`Synchronization::None`/`TimeIfNecessary`）、`operator!=`（补比 `interrupt_calculation_duration`）与 `CMakeLists.txt` `RUCKIG_IS_TOP_LEVEL` 顶层保护（子目录引入默认关闭测试/示例/CPack）；
+  - **10 智能体全轴工业硬化（批次 1A + 1B + P2）**：修复 10 项公开 API 可达 P1 缺陷及多项 P2 工业硬化——`position_third_step1.cpp:736` `time_acc0_two_step` 裸 `std::sqrt` 防护、`DofStep1Key` 显式 `pad[6]` 与 `std::memcpy`（消除尾部 padding `memcmp` 标准 UB）、`position_third_step1.cpp`/`velocity_third_step1.cpp`/`velocity_third_step2.cpp` 缩放后连乘下溢 div-by-zero 守卫、`time_all_vel` `quiet_NaN` 进 `std::max` (`vmaxsd`) 清除、二阶/速度 `inf/inf` 与 `position_second_step1.cpp` 非对称零加速度 `p_slow` 防锁死、`brake.cpp` 尺度安全判别式/符号比较与 `calculator_target.hpp` 全量 `NaN`-proof `!(x <= 7.6e3)`（`Position` 校验有限 `p[0]`、`Velocity` 保留允许 `p[0]=NaN` 契约）、Step2 `tf` 上界/单侧门控与 `eval_cruise` 放开 `±inf`（消除 `1e33→2e33` `-111` 断崖）、`unscale_and_verify_profile` 与 `profile.hpp` 判别式改用 `0.5*a*(a/j)` 与除 `j` 缩放、`is_dof_strictly_zero_limited` 精确拆分单侧零加速度、`BrakeProfile` 无效槽位清零（消除 `staleBrk`）、补齐 C++20 `InputParameter::operator==`、`ruckig.hpp` `TIMING=0` 移除 `<chrono>`/`<iostream>` 与 `uint64_t time_step_count` 防 32 位回绕、补齐全部直接标准 `#include`、`CMakeLists.txt` `CMAKE_SYSTEM_PROCESSOR`、CI `apt-get install -y` 及示例错误检查/`DoF 3`/`<algorithm>` 与长度守卫；
   - **纯离线极简仓库**：已移除云端客户端、`third_party/{nlohmann,httplib}`、Python/Rust 封装及冗余示例（仅保留单元测试依赖 `third_party/doctest`），零第三方运行时依赖。
 
 ## 2. 完整构建、打包与 Sanitizer 命令
@@ -56,7 +57,9 @@ ctest --test-dir build_shared --output-on-failure
 严格 Sanitizer 验证示例：
 
 ```bash
-g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-sanitize-recover=all ...
+g++ -std=c++20 -O2 -mfma -fsanitize=address,undefined,float-divide-by-zero -fno-sanitize-recover=all \
+  -Iinclude -Ithird_party src/ruckig/*.cpp test/test_target.cpp -o /tmp/test_san
+/tmp/test_san 1000000
 ```
 
 ## 3. 完整多轴扩展性与分项 A/B 实测数据
@@ -155,10 +158,17 @@ g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-san
 
 ### 5.1 验证门禁
 
-- **单元测试**：`test-target 1000000`（纯离线 6 套构建矩阵全部 **GREEN**、`0` 实质告警、`0` Sanitizer 错，含新增 `redteam-hardening-regressions` 含 `vMax/aMax=+inf` 分支门控复验）：
-  - CMake 默认（`STATIC + C++17`，含 7 示例全跑通）、工业性能预设（`LTO + -fno-math-errno + -march=native + TIMING=0`）、`g++ -std=c++17 -O3 -mfma`、`-mno-fma`、`clang++ 14 -O3`、`ASan+UBSan+float-divide-by-zero`（`C++20 -O2 -mfma`）：全部 **`28/28` 用例、`5,522,602 / 5,522,602` 断言全通过**（`SHARED` + 安装消费及 `add_subdirectory` 宿主零污染均已通过）；
-  - **专项门禁与红队压测**：严格告警（`g++`/`clang++` 含 `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）`0` 告警；`-fno-exceptions -fno-rtti` 实跑 `<6>`/`<0>` 及 `examples/17_industrial_realtime.cpp` 通过；`15/15` 头文件独立自包含；CMake 安装消费通过；热路径零堆分配；**`200k` 次随机 `feenableexcept(FE_INVALID)` 陷阱** `0` 触发/`0` `SIGFPE`；**`1.18M` 拍工业混合红队仿真**（1 kHz 伺服 + 50 Hz 重规划、急停恢复、`16D` 动态混编）`0` 违例/`0` 分歧；
-  - 定点回归实测：`10 kHz / 1000 s`（1,000 万拍）`Discrete` `delta_ticks=0, out.time-dur=0`；`4 kHz/100 s`、`8 kHz/100 s`、`300 Hz/500 s` `Cont/Disc` `6/6 diff_tick=0`；外部 `output.time = NaN/±Inf` `3/3` 返回 `-100` 零传播。
+- **单元测试（终版全量矩阵）**：`test-target 1000000`（`6/6` 套纯离线构建全部 **GREEN**、`0` 实质告警、`0` Sanitizer 错，含 `redteam-hardening-regressions` 与 `industrial-10-agent-hardening`）：
+  - CMake 默认静态 Release、工业预设（`TIMING=OFF + LTO + -fno-math-errno + -march=native`）、`g++ -std=c++17 -O3 -mfma`、`g++ -std=c++17 -O3 -mno-fma`、`clang++ 14 -std=c++17 -O3`、`ASan+UBSan+float-divide-by-zero`（`C++20 -O2 -mfma`）：全部 **`29/29 passed | 5,522,751 / 5,522,751 assertions | 0 failed | 0 实质告警`**；
+  - **专项构建与头自包含**：`15/15` 头文件自包含（5 组配置含 `g++/clang++ -fno-exceptions -fno-rtti` + `-Wconversion -Wsign-conversion -Wdouble-promotion -Wundef`）全 **`0` 警告 `0` 错误**；`add_subdirectory` 隔离、`SHARED` 安装与 `find_package(ruckig)`、`7/7` 非 Eigen 示例均通过；
+  - **10 智能体全轴复测归零指标**（`FE_INVALID` 硬件陷阱 + `ASan+UBSan+float-divide-by-zero`）：
+    - `0–3 DoF`（`4,905` 用例、`697,833` 断言）与 `59,223` 严格 `validate_input(true,true)` `1D`：**`FE_INVALID: 31 + 5 → 0`**，`calc_err=0`；
+    - `2,825` 门控临界轰炸：**`fpe_hits: 101 → 0`**，原 `1e33→2e33` `-111` 断崖清零（`e=28..300` 全 `Working`），`14/14` 原最小复现全绿；
+    - `BRAKE`：`fpe: 7 → 0`；`PHASE: 22/0/0`、`EXTREMA_FT: 314/0/0`、`SIGNED_ZERO: 16/0/0`、`test_sync_dims` `12,981/0/0`；`5`-profile 双阻塞交叠（`FE_INVALID | FE_DIVBYZERO` 全开）：**`372/0`**；
+    - `4–14 DoF`（`5–12 DoF` `110,024` 求解 / `3,274,988` 断言 + `probe_4_14_brake_zero`）：**`staleBrk: 3,782 (O3) / 37,101 (ASan) → 0`**，活跃 `diff=0.0`；
+    - 天机 4 CSV `85,508` 帧（7 组 `149,639` 帧次）：`3/3` 可行集 **`100%`**、`viol/cviol/SIGFPE = 0/0/0`；`16–64 DoF` 闭环零失败（`max_diff=0.0`）；
+    - `16T TSan`（8 独立求解 + 8 共享只读 `const Trajectory<14>`）：**`0` data race / `errors=0`**；`-fno-exceptions -fno-rtti` 稳态 **`0` 堆分配**（对象尺寸零增长、`all_1e300`/`v0_1e299` 恢复 `Working`）；
+  - 定点与历史回归：`10 kHz / 1000 s`（1,000 万拍）`Discrete` `delta_ticks=0, out.time-dur=0`；`200k` 次随机 `FE_INVALID` 陷阱 `0` 触发；`1.18M` 拍工业混合红队仿真 `0` 违例/`0` 分歧；外部 `output.time = NaN/±Inf` `3/3` 返回 `-100` 零传播。
 - **泛化多形态与多频实测**：
   - `1–32 DoF` 47 组多机器人形态（滑台/云台/Delta/SCARA/工业臂/协作臂 VLA/四足/天机 14 轴 `100/200/500/1000 Hz` 4 CSV 多频重采样/移动双臂/23 & 29 DoF 人形/32 DoF 灵巧手）：单编译器 `1,472,698` 拍、超 `110 万` 次求解，`real_bad=0`、`limC/limPB=0`、`endV 违例=0`（实际终点速度误差 `<= 7e-11`）；
   - `19` 档频率矩阵（`10 Hz–8 kHz`）+ 时钟抖动/动态升降频 + 高频长程 `Discrete` 400 万拍累加：单编译器 `62,738` 拍 `real_bad=0`，`Discrete` 4M 拍 `tick_diff=0`、`drift_p<=2.44e-15`；
@@ -168,10 +178,11 @@ g++ -O1 -g -std=c++17 -fsanitize=address,undefined,float-divide-by-zero -fno-san
 
 1. **上游输入钳位**：若上游 QP/MPC 求解器存在 `1e-14` 量级的浮点残差，送入 Ruckig 前需先对 `target_velocity` / `target_acceleration` 做严格限值包络钳位，否则零容差校验会返回 `-100 (ErrorInvalidInput)`。
 2. **位置软限位与耦合约束**：本库不直接内置关节位置上下限或手腕差速耦合约束，真机链路应配合上游安全滤波器或外层保护使用。
-3. **嵌入式栈空间红线**（计入约 `9 KiB` 最深求解调用链）：
+3. **嵌入式栈空间红线与 `DynamicDOFs` 硬实时提示**（实测 Step 1 最深调用链约 `~3.28 KiB`，其中 `Block::pair_count5_intervals` 单帧 `1,904 B`、`needs_count5_deduplication` `1,312 B`；`4–8 KiB` MCU 任务栈下 `Ruckig<N>` 须静态/BSS 分配；计入最深求解栈后）：
    - `32 KiB` 实时线程栈：仅限 `N <= 8`（`N >= 12` 必须使用堆/静态预分配或 `DynamicDOFs`）；
    - `64 KiB` 实时线程栈（如部分 QNX/嵌入式配置）：`N = 14` 已逼近上限（`~56 KiB`），`N >= 16` 必须改为堆/静态预分配或 `DynamicDOFs`；
-   - `128 KiB` 实时线程栈：`N >= 32`（`~116 KiB`）及 `N = 64`（`~221 KiB`）必须改为堆/静态预分配或 `DynamicDOFs`。
+   - `128 KiB` 实时线程栈：`N >= 32`（`~116 KiB`）及 `N = 64`（`~221 KiB`）必须改为堆/静态预分配或 `DynamicDOFs`；
+   - **`DynamicDOFs` 可选字段首启分配**：`min_velocity` / `min_acceleration` / `per_dof_*` 从 `std::nullopt` 首次启用时，在 `current_input = input` 会触发 `1 alloc/字段`（实测首启 `4 allocs`，稳态复用严格 `0 allocs`）；硬实时循环建议采用固定维 `Ruckig<N>` 或在初始化阶段预先激活全部可选字段。
 4. **周期切换与 `Continuous` / `Discrete` 契约**：
    - `Discrete` 模式下运行时修改 `otg.delta_time` **不会**自动重算，切频后须显式调用 `otg.reset()` 以按新周期重离散化；逐拍变步长/时钟抖动闭环请使用 `Continuous`；
    - `Continuous` 按既有契约不设提前 `finished_tol`，不可提前于 `duration` 结束；`Discrete` 与 `Continuous` 恒频模式均内置定步长计数消除长程累加漂移（`10 kHz / 1000 s` 实测零误差）；

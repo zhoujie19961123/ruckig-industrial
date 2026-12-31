@@ -44,7 +44,7 @@ cmake -B build_fast -DCMAKE_BUILD_TYPE=Release \
 ### 2.1 固定维 `Ruckig<N>` 与动态维 `Ruckig<DynamicDOFs>`
 
 - **固定维 `Ruckig<6>`**：编译期定长，适合低自由度（`N <= 8`）与需要极低间接寻址开销的场景；注意 `Ruckig<14>` 及以上在栈上构造会占用较大线程栈（详见 [INDUSTRIAL_DETAILS.md](INDUSTRIAL_DETAILS.md#52-部署注意事项)）。
-- **动态维 `Ruckig<DynamicDOFs>`**：运行时传入自由度 `dofs`，构造期一次性预分配，求解/采样热路径严格 **0 堆分配**，且栈占用极小（64 轴构造栈峰值仅 `2,192 B`）。
+- **动态维 `Ruckig<DynamicDOFs>`**：运行时传入自由度 `dofs`，构造期一次性预分配，稳态求解/采样热路径严格 **0 堆分配**，且栈占用极小（64 轴构造栈峰值仅 `2,192 B`）。注意：`DynamicDOFs` 的可选字段（如 `min_velocity` / `min_acceleration` / `per_dof_*`）从 `std::nullopt` 首次启用时会在内部拷贝中触发一次堆分配（实测首启各字段 `1 alloc`，稳态复用 `0 alloc`）；硬实时循环建议使用固定维 `Ruckig<N>`，或在初始化阶段预先激活全部可选字段。
 
 ### 2.2 在线控制环：`update()` + 显式零比对 `advance()` + 脏轴复用
 
@@ -104,7 +104,7 @@ if (otg.calculate(input, traj) == Result::Working) {
 
 ### 2.4 嵌入式 / RTOS 无异常模式（`-fno-exceptions -fno-rtti`）
 
-可直接禁用异常与 RTTI，并通过 `-DRUCKIG_ENABLE_TIMING=0` 去除两次 `steady_clock::now()` 调用：
+可直接禁用异常与 RTTI，并通过 `-DRUCKIG_ENABLE_TIMING=0` 去除 `<chrono>` 依赖与两次 `steady_clock::now()` 调用（`ruckig.hpp` 已移除未用的 `<iostream>`）。注意 Step 1 最深调用链约 `~3.28 KiB`（其中 `Block::pair_count5_intervals` 单帧 `1,904 B`），在 `4–8 KiB` 小任务栈 MCU 上建议将 `Ruckig<N>` 静态/BSS 预分配：
 
 ```bash
 g++ -std=c++17 -O2 -fno-exceptions -fno-rtti -DRUCKIG_ENABLE_TIMING=0 \

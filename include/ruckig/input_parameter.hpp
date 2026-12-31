@@ -748,6 +748,10 @@ public:
         );
     }
 
+    bool operator==(const InputParameter<DOFs, CustomVector>& rhs) const {
+        return !(*this != rhs);
+    }
+
     std::string to_string() const {
         std::stringstream ss;
         ss << "\n";

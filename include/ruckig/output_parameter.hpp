@@ -2,6 +2,8 @@
 
 #include <array>
 #include <iomanip>
+#include <sstream>
+#include <string>
 #include <type_traits>
 
 #include <ruckig/input_parameter.hpp>

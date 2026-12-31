@@ -1,16 +1,22 @@
 #pragma once
 
+#ifndef RUCKIG_ENABLE_TIMING
+#define RUCKIG_ENABLE_TIMING 1
+#endif
+
 #include <algorithm>
 #include <array>
+#if RUCKIG_ENABLE_TIMING
 #include <chrono>
+#endif
 #include <cmath>
 #include <cstdint>
-#include <iostream>
 #include <limits>
 #include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include <ruckig/calculator.hpp>
@@ -18,10 +24,6 @@
 #include <ruckig/input_parameter.hpp>
 #include <ruckig/output_parameter.hpp>
 #include <ruckig/trajectory.hpp>
-
-#ifndef RUCKIG_ENABLE_TIMING
-#define RUCKIG_ENABLE_TIMING 1
-#endif
 
 
 namespace ruckig {
@@ -36,7 +38,7 @@ class Ruckig {
     bool current_input_initialized {false};
 
     //! Track uniform-step update counts to avoid long-horizon output.time accumulation drift
-    size_t time_step_count {0};
+    uint64_t time_step_count {0};
     double tracked_delta_time {0.0};
     double tracked_output_time {0.0};
     bool time_tracking_active {false};
@@ -62,7 +64,7 @@ class Ruckig {
 
         const size_t old_section = output.new_section;
         const bool use_step_tracking = (time_tracking_active && output.time == tracked_output_time && delta_time == tracked_delta_time);
-        const size_t next_step_count = use_step_tracking ? (time_step_count + 1) : time_step_count;
+        const uint64_t next_step_count = use_step_tracking ? (time_step_count + 1) : time_step_count;
         const double next_time = use_step_tracking ? (static_cast<double>(next_step_count) * delta_time) : (output.time + delta_time);
         if (!std::isfinite(next_time)) {
             if constexpr (throw_error) {

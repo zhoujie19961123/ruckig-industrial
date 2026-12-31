@@ -2,7 +2,6 @@
 
 #include <array>
 #include <cmath>
-#include <iostream>
 
 #include <ruckig/utils.hpp>
 
@@ -39,6 +38,11 @@ public:
     void finalize(double& ps, double& vs, double& as) {
         if (t[0] <= 0.0 && t[1] <= 0.0) {
             duration = 0.0;
+            t = {0.0, 0.0};
+            j = {0.0, 0.0};
+            a = {0.0, 0.0};
+            v = {0.0, 0.0};
+            p = {0.0, 0.0};
             return;
         }
 
@@ -54,6 +58,12 @@ public:
             v[1] = vs;
             a[1] = as;
             std::tie(ps, vs, as) = integrate(t[1], ps, vs, as, j[1]);
+        } else {
+            t[1] = 0.0;
+            j[1] = 0.0;
+            a[1] = 0.0;
+            v[1] = 0.0;
+            p[1] = 0.0;
         }
     }
 
@@ -61,6 +71,11 @@ public:
     void finalize_second_order(double& ps, double& vs, double& as) {
         if (t[0] <= 0.0) {
             duration = 0.0;
+            t = {0.0, 0.0};
+            j = {0.0, 0.0};
+            a = {0.0, 0.0};
+            v = {0.0, 0.0};
+            p = {0.0, 0.0};
             return;
         }
 
@@ -68,6 +83,11 @@ public:
         p[0] = ps;
         v[0] = vs;
         std::tie(ps, vs, as) = integrate(t[0], ps, vs, a[0], 0.0);
+        t[1] = 0.0;
+        j[1] = 0.0;
+        a[1] = 0.0;
+        v[1] = 0.0;
+        p[1] = 0.0;
     }
 };
 

@@ -13,39 +13,48 @@ VelocityThirdOrderStep2::VelocityThirdOrderStep2(double tf, double v0, double a0
 
 bool VelocityThirdOrderStep2::time_acc0(Profile& profile, double aMax, double aMin, double jMax) {
     // UD Solution 1/2
-    {
-        const double j2 = jMax * jMax;
-        const double delta = (-ad*ad + 2*jMax*((a0 + af)*tf - 2*vd)) / j2;
+    if (jMax != 0.0 && std::isfinite(jMax)) {
+        const double ad_over_j = ad / jMax;
+        const double delta = -ad_over_j * ad_over_j + 2.0 * ((a0 + af) * tf - 2.0 * vd) / jMax;
         const double tf2 = tf * tf;
-        const double disc_raw = delta + tf2;
-        const double disc_ref = std::abs(delta) + tf2;
-        const double disc = (disc_raw < 0.0 && disc_raw >= -16.0 * DBL_EPSILON * disc_ref) ? 0.0 : disc_raw;
-        if (disc >= 0.0) {
-            const double h1 = std::sqrt(disc);
-            // Rationalize (tf ± ad/jMax - h1)/2 when the leading sum is positive to eliminate catastrophic cancellation at large tf
-            const double s0 = tf + ad / jMax;
-            const double s2 = tf - ad / jMax;
-            profile.t[0] = (s0 > 0.0) ? ((ad*ad + 2*jMax*(vd - a0*tf)) / (j2 * (s0 + h1))) : (ad/(2*jMax) + (tf - h1)/2);
-            profile.t[2] = (s2 > 0.0) ? ((ad*ad + 2*jMax*(vd - af*tf)) / (j2 * (s2 + h1))) : (-ad/(2*jMax) + (tf - h1)/2);
-            profile.t[1] = h1;
-            profile.t[3] = 0;
-            profile.t[4] = 0;
-            profile.t[5] = 0;
-            profile.t[6] = 0;
+        if (std::isfinite(delta) && std::isfinite(tf2)) {
+            const double disc_raw = delta + tf2;
+            const double disc_ref = std::abs(delta) + tf2;
+            const double disc = (disc_raw < 0.0 && disc_raw >= -16.0 * DBL_EPSILON * disc_ref) ? 0.0 : disc_raw;
+            if (disc >= 0.0 && std::isfinite(disc)) {
+                const double h1 = std::sqrt(disc);
+                // Rationalize (tf ± ad/jMax - h1)/2 when the leading sum is positive to eliminate catastrophic cancellation at large tf
+                const double s0 = tf + ad_over_j;
+                const double s2 = tf - ad_over_j;
+                const double d0 = s0 + h1;
+                const double d2 = s2 + h1;
+                const double ad_j_sq = ad_over_j * ad_over_j;
+                profile.t[0] = (s0 > 0.0 && d0 != 0.0 && std::isfinite(d0))
+                    ? ((ad_j_sq + 2.0 * (vd - a0 * tf) / jMax) / d0)
+                    : (0.5 * ad_over_j + 0.5 * (tf - h1));
+                profile.t[2] = (s2 > 0.0 && d2 != 0.0 && std::isfinite(d2))
+                    ? ((ad_j_sq + 2.0 * (vd - af * tf) / jMax) / d2)
+                    : (-0.5 * ad_over_j + 0.5 * (tf - h1));
+                profile.t[1] = h1;
+                profile.t[3] = 0;
+                profile.t[4] = 0;
+                profile.t[5] = 0;
+                profile.t[6] = 0;
 
-            if (profile.check_for_velocity_with_timing<ControlSigns::UDDU, ReachedLimits::ACC0>(tf, jMax, aMax, aMin)) {
-                profile.pf = profile.p.back();
-                return true;
+                if (profile.check_for_velocity_with_timing<ControlSigns::UDDU, ReachedLimits::ACC0>(tf, jMax, aMax, aMin)) {
+                    profile.pf = profile.p.back();
+                    return true;
+                }
             }
         }
     }
 
     // UU Solution
-    {
-        const double h1 = (-ad + jMax*tf);
-        if (h1 != 0.0) {
-            profile.t[0] = -ad*ad/(2*jMax*h1) + (vd - a0*tf)/h1;
-            profile.t[1] = -ad/jMax + tf;
+    if (std::isfinite(jMax) && jMax != 0.0) {
+        const double h1 = (-ad + jMax * tf);
+        if (h1 != 0.0 && std::isfinite(h1)) {
+            profile.t[0] = -0.5 * (ad / jMax) * (ad / h1) + (vd - a0 * tf) / h1;
+            profile.t[1] = -ad / jMax + tf;
             profile.t[2] = 0;
             profile.t[3] = 0;
             profile.t[4] = 0;
@@ -60,7 +69,7 @@ bool VelocityThirdOrderStep2::time_acc0(Profile& profile, double aMax, double aM
     }
 
     // UU Solution - 2 step
-    {
+    if (std::isfinite(jMax) && jMax != 0.0) {
         profile.t[0] = 0;
         profile.t[1] = -ad/jMax + tf;
         profile.t[2] = 0;

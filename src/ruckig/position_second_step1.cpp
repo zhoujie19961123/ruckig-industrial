@@ -23,14 +23,18 @@ PositionSecondOrderStep1::PositionSecondOrderStep1(double p0, double v0, double 
 }
 
 void PositionSecondOrderStep1::time_acc0(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, bool) const {
-    if (vMax == 0.0) {
+    if (vMax == 0.0 || aMax == 0.0 || aMin == 0.0 || !std::isfinite(vMax) || !std::isfinite(aMax) || !std::isfinite(aMin)) {
         return;
     }
 
     constexpr double v_eps {1e-12};
     profile->t[0] = clamp_tiny_neg((-v0 + vMax)/aMax, std::max(std::abs(v0 / aMax), std::abs(vMax / aMax)), v_eps / std::abs(aMax));
     const double t1_ref = std::abs(pd / vMax) + std::abs(vMax / aMax) + std::abs(vMax / aMin);
-    profile->t[1] = clamp_tiny_neg((aMin*v0*v0 - aMax*vf*vf)/(2*aMax*aMin*vMax) + vMax*(aMax - aMin)/(2*aMax*aMin) + pd/vMax, t1_ref);
+    const double t1_raw = 0.5 * (v0 / aMax) * (v0 / vMax) - 0.5 * (vf / aMin) * (vf / vMax) + 0.5 * (vMax / aMin - vMax / aMax) + pd / vMax;
+    if (!std::isfinite(t1_raw) || !std::isfinite(t1_ref)) {
+        return;
+    }
+    profile->t[1] = clamp_tiny_neg(t1_raw, t1_ref);
     profile->t[2] = clamp_tiny_neg((vf - vMax)/aMin, std::max(std::abs(vf / aMin), std::abs(vMax / aMin)), v_eps / std::abs(aMin));
     profile->t[3] = 0;
     profile->t[4] = 0;
@@ -43,11 +47,27 @@ void PositionSecondOrderStep1::time_acc0(ProfileIter& profile, double vMax, doub
 }
 
 void PositionSecondOrderStep1::time_none(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, bool return_after_found) const {
-    if (aMax == aMin) {
+    if (aMax == 0.0 || aMin == 0.0 || aMax == aMin || !std::isfinite(aMax) || !std::isfinite(aMin)) {
         return;
     }
-    const double h1_sq = (aMax*vf*vf - aMin*v0*v0 - 2*aMax*aMin*pd)/(aMax - aMin);
-    const double h1_ref = (std::abs(aMax)*vf*vf + std::abs(aMin)*v0*v0 + 2*std::abs(aMax*aMin*pd))/std::abs(aMax - aMin);
+    const double s = std::max(std::abs(aMax), std::abs(aMin));
+    const double da_s = aMax / s - aMin / s;
+    if (da_s == 0.0 || !std::isfinite(da_s)) {
+        return;
+    }
+    const double w_max = (aMax / s) / da_s;
+    const double w_min = (aMin / s) / da_s;
+    const double t_vf = w_max * vf * vf;
+    const double t_v0 = w_min * v0 * v0;
+    const double t_pd = 2.0 * w_max * aMin * pd;
+    if (!std::isfinite(t_vf) || !std::isfinite(t_v0) || !std::isfinite(t_pd)) {
+        return;
+    }
+    const double h1_sq = t_vf - t_v0 - t_pd;
+    const double h1_ref = std::abs(t_vf) + std::abs(t_v0) + std::abs(t_pd);
+    if (!std::isfinite(h1_sq) || !std::isfinite(h1_ref)) {
+        return;
+    }
     const double h1_tol = 16.0 * DBL_EPSILON * h1_ref;
     if (h1_sq >= -h1_tol) {
         const double h1 = std::sqrt(h1_sq > 0.0 ? h1_sq : 0.0);
@@ -202,10 +222,25 @@ bool PositionSecondOrderStep1::get_profile(const Profile& input, Block& block) {
         block.set_min_profile(p_fast);
 
         // If v0 and vf have the same nonzero sign, velocity cannot pause at 0, so duration has a finite upper bound
-        if (v0 * vf > 0.0) {
-            const Profile& p_slow = (ok_a && ok_b) ? (pick_a ? p_b : p_a) : p_fast;
-            const double t_upper = p_slow.t_sum.back() + p_slow.brake.duration + p_slow.accel.duration;
-            block.a = Block::Interval(t_upper, std::numeric_limits<double>::infinity());
+        if ((v0 > 0.0 && vf > 0.0) || (v0 < 0.0 && vf < 0.0)) {
+            if (ok_a && ok_b) {
+                const Profile& p_slow = pick_a ? p_b : p_a;
+                const double t_upper = p_slow.t_sum.back() + p_slow.brake.duration + p_slow.accel.duration;
+                block.a = Block::Interval(t_upper, std::numeric_limits<double>::infinity());
+            } else {
+                const double v_slow = (std::abs(v0) <= std::abs(vf)) ? v0 : vf;
+                const double t_c_slow = dp_rem / v_slow;
+                if (std::isinf(t_c_slow) && t_c_slow > 0.0) {
+                    // Upper bound exceeds double range; leave unbounded above
+                } else if (std::isfinite(t_c_slow) && t_c_slow >= 0.0) {
+                    const double t_upper = std::max(block.t_min, t_acc + t_c_slow + p_fast.brake.duration + p_fast.accel.duration);
+                    if (std::isfinite(t_upper)) {
+                        block.a = Block::Interval(t_upper, std::numeric_limits<double>::infinity());
+                    }
+                } else {
+                    block.a = Block::Interval(block.t_min, std::numeric_limits<double>::infinity());
+                }
+            }
         }
         return true;
     }
@@ -251,10 +286,10 @@ return_block:
 
         bool bounded_above {false};
         if (_vMin == 0.0 && _vMax > 0.0) {
-            const double dp_stop_go = -v0 * v0 / (2.0 * _aMin) + vf * vf / (2.0 * _aMax);
+            const double dp_stop_go = -0.5 * v0 * (v0 / _aMin) + 0.5 * vf * (vf / _aMax);
             bounded_above = (pd < dp_stop_go - 1e-12 * std::max(1.0, dp_stop_go));
         } else if (_vMax == 0.0 && _vMin < 0.0) {
-            const double dp_stop_go = -v0 * v0 / (2.0 * _aMax) + vf * vf / (2.0 * _aMin);
+            const double dp_stop_go = -0.5 * v0 * (v0 / _aMax) + 0.5 * vf * (vf / _aMin);
             bounded_above = (pd > dp_stop_go + 1e-12 * std::max(1.0, -dp_stop_go));
         }
         if (bounded_above) {

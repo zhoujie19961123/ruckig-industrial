@@ -6106,6 +6106,505 @@ TEST_CASE("redteam-hardening-regressions") {
 }
 
 
+TEST_CASE("industrial-10-agent-hardening") {
+    const double inf = std::numeric_limits<double>::infinity();
+
+    SUBCASE("P1-1-time-acc0-two-step-sqrt-guard") {
+        auto run_case = [](double p0, double v0, double a0, double pf, double vf, double af,
+                           double vMin, double vMax, double aMin, double aMax, double jMax) {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_position = {p0};
+            inp.current_velocity = {v0};
+            inp.current_acceleration = {a0};
+            inp.target_position = {pf};
+            inp.target_velocity = {vf};
+            inp.target_acceleration = {af};
+            inp.min_velocity = std::array<double, 1>{vMin};
+            inp.max_velocity = {vMax};
+            inp.min_acceleration = std::array<double, 1>{aMin};
+            inp.max_acceleration = {aMax};
+            inp.max_jerk = {jMax};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                std::array<double, 1> p {}, v {}, a {};
+                traj.at_time(traj.get_duration(), p, v, a);
+                CHECK( std::isfinite(p[0]) );
+                CHECK( std::isfinite(v[0]) );
+                CHECK( std::isfinite(a[0]) );
+            }
+        };
+
+        run_case(0.0, 0.0, 10.0, 0.0, 0.0, 0.0, -2.0, 2.0, -100.0, 1e-9, 100.0);
+        run_case(0.0, 0.0, -10.0, 0.0, 0.0, 0.0, -2.0, 2.0, -1e-9, 100.0, 100.0);
+        run_case(0.0, 1.0, 1e-12, 0.0, 0.0, 0.0, -1.0, 1.0, -1e-12, 1e-12, 1.0);
+        run_case(0.0, 846.675, 0.26, 5000.0, 846.675, 0.0, -896.26, 896.26, -0.00616, 0.3027, 0.28);
+
+        // Direct step1 check for time_acc0_two_step discriminant guard
+        PositionThirdOrderStep1 s1 {0.0, 1.0, 1e-12, 0.0, 0.0, 0.0, 1.0, -1.0, 1e-12, -1e-12, 1.0};
+        Profile p_in;
+        p_in.set_boundary(0.0, 1.0, 1e-12, 0.0, 0.0, 0.0);
+        Block blk;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        (void)s1.get_profile(p_in, blk);
+        CHECK( std::fetestexcept(FE_INVALID) == 0 );
+    }
+
+    SUBCASE("P1-3-product-denominator-underflow") {
+        // Position: A=[-2, 1e160], J=1e160 and J=1e300
+        for (const auto& c : std::array<std::pair<double, double>, 2>{{{1e160, 1e160}, {2.0, 1e300}}}) {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_position = {0.0};
+            inp.target_position = {2.0};
+            inp.min_velocity = std::array<double, 1>{-2.0};
+            inp.max_velocity = {2.0};
+            inp.min_acceleration = std::array<double, 1>{-2.0};
+            inp.max_acceleration = {c.first};
+            inp.max_jerk = {c.second};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                CHECK( std::isfinite(traj.get_duration()) );
+            }
+        }
+        // Velocity: J=1e300 and A=[-2, 1e160], J=5, md=10
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.control_interface = ControlInterface::Velocity;
+            inp.target_velocity = {2.0};
+            inp.min_acceleration = std::array<double, 1>{-2.0};
+            inp.max_acceleration = {2.0};
+            inp.max_jerk = {1e300};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                CHECK( std::isfinite(traj.get_duration()) );
+            }
+        }
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.control_interface = ControlInterface::Velocity;
+            inp.target_velocity = {2.0};
+            inp.min_acceleration = std::array<double, 1>{-2.0};
+            inp.max_acceleration = {1e160};
+            inp.max_jerk = {5.0};
+            inp.minimum_duration = 10.0;
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                CHECK( std::isfinite(traj.get_duration()) );
+            }
+        }
+    }
+
+    SUBCASE("P1-4-no-quiet-nan-in-std-max") {
+        for (const double j : {1e28, 1e50}) {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_position = {0.0};
+            inp.current_acceleration = {1e28};
+            inp.target_position = {1.0};
+            inp.min_velocity = std::array<double, 1>{-2.0};
+            inp.max_velocity = {2.0};
+            inp.min_acceleration = std::array<double, 1>{-2.0};
+            inp.max_acceleration = {2.0};
+            inp.max_jerk = {j};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                std::array<double, 1> p {}, v {}, a {};
+                traj.at_time(traj.get_duration(), p, v, a);
+                CHECK( std::isfinite(p[0]) );
+            }
+        }
+    }
+
+    SUBCASE("P1-5-second-order-and-velocity-inf-guards") {
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.target_position = {2.0};
+            inp.min_velocity = std::array<double, 1>{-1e160};
+            inp.max_velocity = {1e160};
+            inp.min_acceleration = std::array<double, 1>{-1e160};
+            inp.max_acceleration = {1e160};
+            inp.max_jerk = {inf};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                CHECK( std::isfinite(traj.get_duration()) );
+            }
+        }
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_position = {0.0};
+            inp.current_velocity = {1.0};
+            inp.target_position = {-2.0};
+            inp.target_velocity = {0.0};
+            inp.max_velocity = {1e308};
+            inp.min_velocity = std::array<double, 1>{-1e308};
+            inp.max_acceleration = {1e308};
+            inp.min_acceleration = std::array<double, 1>{-1.0};
+            inp.max_jerk = {inf};
+            inp.minimum_duration = 0.5;
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                CHECK( std::isfinite(traj.get_duration()) );
+            }
+        }
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.control_interface = ControlInterface::Velocity;
+            inp.target_velocity = {1.0};
+            inp.max_acceleration = {1e200};
+            inp.min_acceleration = std::array<double, 1>{-1e200};
+            inp.max_jerk = {1e200};
+            inp.minimum_duration = 1.0;
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                CHECK( std::isfinite(traj.get_duration()) );
+            }
+        }
+    }
+
+    SUBCASE("P1-6-brake-extreme-scales-and-nan-proof-duration") {
+        {
+            BrakeProfile bp;
+            double ps {0.0}, vs {2e-200}, as {0.0};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            bp.get_position_brake_trajectory(vs, as, 1e-200, -1e-200, 1e-200, -1e-200, 1.0);
+            bp.finalize(ps, vs, as);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( bp.t[1] > 0.0 );
+            CHECK( std::abs(vs) <= 1e-200 + 1e-212 );
+        }
+        {
+            BrakeProfile bp;
+            double ps {0.0}, vs {1e200}, as {0.0};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            bp.get_position_brake_trajectory(vs, as, 1e199, -1e199, 1e201, -1e201, 1e200);
+            bp.finalize(ps, vs, as);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( std::isfinite(ps) );
+            CHECK( std::isfinite(vs) );
+            CHECK( std::isfinite(as) );
+        }
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_acceleration = {1e200};
+            inp.target_position = {1.0};
+            inp.max_velocity = {2.0};
+            inp.max_acceleration = {2.0};
+            inp.max_jerk = {1e50};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( r == Result::ErrorTrajectoryDuration );
+        }
+    }
+
+    SUBCASE("P1-7-step2-tf-guard-asymmetric-and-infinite-cruise") {
+        // Huge minimum_duration must not trigger dt1 - dt2 inf-inf NaN
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_acceleration = {0.1};
+            inp.target_position = {1.0};
+            inp.max_velocity = {1.0};
+            inp.max_acceleration = {1.0};
+            inp.max_jerk = {1.0};
+            inp.minimum_duration = 1e55;
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( r != Result::Working );
+        }
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_acceleration = {0.1};
+            inp.target_position = {1.0};
+            inp.max_velocity = {1e28};
+            inp.max_acceleration = {1e28};
+            inp.max_jerk = {1e28};
+            inp.minimum_duration = 1e25;
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( r != Result::Working );
+        }
+        // Asymmetric huge finite limits (both sides finite per validate contract)
+        for (const double pf : {1.0, -2.0}) {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.target_position = {pf};
+            inp.min_velocity = std::array<double, 1>{-2.0};
+            inp.max_velocity = {1e50};
+            inp.min_acceleration = std::array<double, 1>{-5.0};
+            inp.max_acceleration = {1e50};
+            inp.max_jerk = {10.0};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( r == Result::Working );
+            if (r == Result::Working) {
+                std::array<double, 1> p {}, v {}, a {};
+                traj.at_time(traj.get_duration(), p, v, a);
+                CHECK( std::abs(p[0] - pf) <= 1e-6 );
+            }
+        }
+        // Infinite velocity or acceleration with huge finite counterpart across 1e33->2e33 cliff
+        for (const double lim : {1e30, 1e33, 2e33, 1e50, 1e100, 1e300}) {
+            for (const bool inf_v : {true, false}) {
+                Ruckig<1> otg;
+                InputParameter<1> inp;
+                Trajectory<1> traj;
+                inp.target_position = {1.0};
+                inp.min_velocity = std::array<double, 1>{inf_v ? -inf : -lim};
+                inp.max_velocity = {inf_v ? inf : lim};
+                inp.min_acceleration = std::array<double, 1>{inf_v ? -lim : -inf};
+                inp.max_acceleration = {inf_v ? lim : inf};
+                inp.max_jerk = {lim};
+                inp.minimum_duration = 10.0;
+                std::feclearexcept(FE_ALL_EXCEPT);
+                const Result r = otg.calculate(inp, traj);
+                CHECK( std::fetestexcept(FE_INVALID) == 0 );
+                CHECK( r == Result::Working );
+                if (r == Result::Working) {
+                    CHECK( std::abs(traj.get_duration() - 10.0) <= 1e-6 );
+                    std::array<double, 1> p {}, v {}, a {};
+                    traj.at_time(traj.get_duration(), p, v, a);
+                    CHECK( std::abs(p[0] - 1.0) <= 1e-6 );
+                }
+            }
+        }
+        // Regression for {inf,2,5}, {2,inf,5}, {inf,inf,5}
+        const struct { double v; double a; double j; } inf_cases[] = {
+            {inf, 2.0, 5.0},
+            {2.0, inf, 5.0},
+            {inf, inf, 5.0},
+        };
+        for (const auto& c : inf_cases) {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.target_position = {2.0};
+            inp.max_velocity = {c.v};
+            inp.max_acceleration = {c.a};
+            inp.max_jerk = {c.j};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            CHECK( otg.calculate(inp, traj) == Result::Working );
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+        }
+    }
+
+    SUBCASE("P1-8-asymmetric-zero-accel-second-order") {
+        for (const double v0 : {1e-12, 1e-16}) {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_velocity = {v0};
+            inp.target_position = {100.0};
+            inp.target_velocity = {1.0};
+            inp.max_velocity = {10.0};
+            inp.min_velocity = std::array<double, 1>{-10.0};
+            inp.max_acceleration = {1.0};
+            inp.min_acceleration = std::array<double, 1>{0.0};
+            inp.max_jerk = {inf};
+            inp.minimum_duration = 200.0;
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            CHECK( r == Result::Working );
+            if (r == Result::Working) {
+                CHECK( std::abs(traj.get_duration() - 200.0) <= 1e-6 );
+            }
+        }
+    }
+
+    SUBCASE("P1-9-extrema-and-first-time-huge-scale") {
+        Ruckig<1> otg;
+        InputParameter<1> inp;
+        Trajectory<1> traj;
+        inp.current_position = {0.0};
+        inp.current_acceleration = {1e160};
+        inp.target_position = {1e160};
+        inp.max_velocity = {1e160};
+        inp.max_acceleration = {1e160};
+        inp.max_jerk = {1e160};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        const Result r = otg.calculate(inp, traj);
+        CHECK( std::fetestexcept(FE_INVALID) == 0 );
+        if (r == Result::Working) {
+            std::array<Bound, 1> ext {};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            traj.get_position_extrema(ext);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            std::feclearexcept(FE_ALL_EXCEPT);
+            (void)traj.get_first_time_at_position(0, 0.5e160);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+        }
+    }
+
+    SUBCASE("P1-10-strictly-zero-limited-scaling") {
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.current_position = {0.0};
+            inp.current_velocity = {0.0};
+            inp.target_position = {1e-6};
+            inp.target_velocity = {2e-16};
+            inp.max_velocity = {1.0};
+            inp.min_velocity = std::array<double, 1>{-1.0};
+            inp.max_acceleration = {1.0};
+            inp.min_acceleration = std::array<double, 1>{0.0};
+            inp.max_jerk = {inf};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                CHECK( std::isfinite(traj.get_duration()) );
+            }
+        }
+        {
+            Ruckig<1> otg;
+            InputParameter<1> inp;
+            Trajectory<1> traj;
+            inp.control_interface = ControlInterface::Velocity;
+            inp.current_acceleration = {0.5e-4};
+            inp.target_acceleration = {0.5e-4};
+            inp.target_velocity = {1e-17};
+            inp.max_acceleration = {1e5};
+            inp.min_acceleration = std::array<double, 1>{0.0};
+            inp.max_jerk = {1e8};
+            std::feclearexcept(FE_ALL_EXCEPT);
+            const Result r = otg.calculate(inp, traj);
+            CHECK( std::fetestexcept(FE_INVALID) == 0 );
+            if (r == Result::Working) {
+                CHECK( std::isfinite(traj.get_duration()) );
+            }
+        }
+    }
+
+    SUBCASE("P2-1-stale-brake-slots-cleared") {
+        Ruckig<1> otg;
+        InputParameter<1> inp;
+        Trajectory<1> traj;
+        inp.current_velocity = {5.0};
+        inp.target_position = {0.0};
+        inp.min_velocity = std::array<double, 1>{-2.0};
+        inp.max_velocity = {2.0};
+        inp.min_acceleration = std::array<double, 1>{-4.0};
+        inp.max_acceleration = {4.0};
+        inp.max_jerk = {20.0};
+        REQUIRE( otg.calculate(inp, traj) == Result::Working );
+        REQUIRE( traj.get_profiles()[0][0].brake.duration > 0.0 );
+
+        inp.current_velocity = {0.0};
+        inp.target_position = {1.0};
+        REQUIRE( otg.calculate(inp, traj) == Result::Working );
+        const auto profs = traj.get_profiles();
+        const auto& br = profs[0][0].brake;
+        CHECK( br.duration == 0.0 );
+        for (size_t i = 0; i < 2; ++i) {
+            CHECK( br.t[i] == 0.0 );
+            CHECK( br.j[i] == 0.0 );
+            CHECK( br.a[i] == 0.0 );
+            CHECK( br.v[i] == 0.0 );
+            CHECK( br.p[i] == 0.0 );
+        }
+        const auto& ac = profs[0][0].accel;
+        CHECK( ac.duration == 0.0 );
+        for (size_t i = 0; i < 2; ++i) {
+            CHECK( ac.t[i] == 0.0 );
+            CHECK( ac.j[i] == 0.0 );
+            CHECK( ac.a[i] == 0.0 );
+            CHECK( ac.v[i] == 0.0 );
+            CHECK( ac.p[i] == 0.0 );
+        }
+    }
+
+    SUBCASE("P2-2-input-parameter-operator-eq") {
+        InputParameter<2> a;
+        InputParameter<2> b;
+        CHECK( a == b );
+        CHECK_FALSE( a != b );
+
+        b.target_position[1] = 1.0;
+        CHECK_FALSE( a == b );
+        CHECK( a != b );
+
+        b = a;
+        b.minimum_duration = 2.5;
+        CHECK_FALSE( a == b );
+
+        b = a;
+        b.interrupt_calculation_duration = 100.0;
+        CHECK_FALSE( a == b );
+    }
+
+    SUBCASE("double-blocked-5-profile-sync-regression") {
+        auto make_prof = [](double dur, Profile::Direction dir) {
+            Profile p {};
+            p.t_sum = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, dur};
+            p.brake.duration = 0.0;
+            p.accel.duration = 0.0;
+            p.direction = dir;
+            return p;
+        };
+        std::array<Profile, 10> vp;
+        vp[0] = make_prof(1.0, Profile::Direction::UP);
+        vp[1] = make_prof(2.0, Profile::Direction::UP);
+        vp[2] = make_prof(3.0, Profile::Direction::UP);
+        vp[3] = make_prof(4.0, Profile::Direction::DOWN);
+        vp[4] = make_prof(5.0, Profile::Direction::DOWN);
+        Block blk;
+        REQUIRE( Block::calculate_block(blk, vp, 5) );
+        REQUIRE( blk.a.has_value() );
+        REQUIRE( blk.b.has_value() );
+        CHECK( blk.a->left == doctest::Approx(2.0) );
+        CHECK( blk.a->right == doctest::Approx(3.0) );
+        CHECK( blk.b->left == doctest::Approx(4.0) );
+        CHECK( blk.b->right == doctest::Approx(5.0) );
+        CHECK( blk.is_blocked(2.5) );
+        CHECK_FALSE( blk.is_blocked(3.5) );
+        CHECK( blk.is_blocked(4.5) );
+        CHECK_FALSE( blk.is_blocked(5.5) );
+        CHECK_FALSE( blk.get_profile(inf).t_sum.back() < 0.0 );
+    }
+}
+
+
 int main(int argc, char** argv) {
     doctest::Context context;
 

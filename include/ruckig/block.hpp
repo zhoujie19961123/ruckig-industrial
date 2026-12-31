@@ -589,10 +589,10 @@ public:
 
     const Profile& get_profile(double t) const {
         const Interval* best_iv = nullptr;
-        if (a && t >= a->right) {
+        if (a && std::isfinite(a->right) && t >= a->right) {
             best_iv = &(*a);
         }
-        if (b && t >= b->right && (!best_iv || b->right >= best_iv->right)) {
+        if (b && std::isfinite(b->right) && t >= b->right && (!best_iv || b->right >= best_iv->right)) {
             best_iv = &(*b);
         }
         return best_iv ? best_iv->profile : p_min;

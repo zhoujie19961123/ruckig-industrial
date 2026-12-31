@@ -286,8 +286,8 @@ public:
         const double vUppLim = vUpp + scaled_tol(v_eps, vUpp);
         const double vLowLim = vLow - scaled_tol(v_eps, vLow);
         const double j_env = std::abs(jMax_env);
-        const double v_init_max = (la[0] > 0.0 && j_env > 0.0) ? (lv[0] + (la[0] * la[0]) / (2.0 * j_env)) : lv[0];
-        const double v_init_min = (la[0] < 0.0 && j_env > 0.0) ? (lv[0] - (la[0] * la[0]) / (2.0 * j_env)) : lv[0];
+        const double v_init_max = (la[0] > 0.0 && j_env > 0.0) ? (lv[0] + 0.5 * la[0] * (la[0] / j_env)) : lv[0];
+        const double v_init_min = (la[0] < 0.0 && j_env > 0.0) ? (lv[0] - 0.5 * la[0] * (la[0] / j_env)) : lv[0];
         const double vUpp01 = std::max(vUpp, v_init_max);
         const double vLow01 = std::min(vLow, v_init_min);
         const double vUppLim_01 = vUpp01 + scaled_tol(v_eps, vUpp01);
@@ -497,18 +497,35 @@ public:
         }
 
         if (j != 0.0) {
-            const double D = a * a - 2 * j * v;
-            if (D > 0.0) {
-                const double D_sqrt = std::sqrt(D);
-                if (a != 0.0) {
-                    const double q = -a - std::copysign(D_sqrt, a);
-                    check_position_extremum(q / j, t_sum, t, p, v, a, j, ext);
-                    if (q != 0.0) {
-                        check_position_extremum((2.0 * v) / q, t_sum, t, p, v, a, j, ext);
+            const double b = a / j;
+            const double c = 2.0 * (v / j);
+            if (std::isfinite(b) && std::isfinite(c)) {
+                const double abs_b = std::abs(b);
+                if (abs_b <= 1e150) {
+                    const double D_t = b * b - c;
+                    if (D_t > 0.0 && std::isfinite(D_t)) {
+                        const double D_sqrt = std::sqrt(D_t);
+                        if (b != 0.0) {
+                            const double q = -b - std::copysign(D_sqrt, b);
+                            check_position_extremum(q, t_sum, t, p, v, a, j, ext);
+                            if (q != 0.0) {
+                                check_position_extremum(c / q, t_sum, t, p, v, a, j, ext);
+                            }
+                        } else {
+                            check_position_extremum(-D_sqrt, t_sum, t, p, v, a, j, ext);
+                            check_position_extremum(D_sqrt, t_sum, t, p, v, a, j, ext);
+                        }
                     }
                 } else {
-                    check_position_extremum(-D_sqrt / j, t_sum, t, p, v, a, j, ext);
-                    check_position_extremum(D_sqrt / j, t_sum, t, p, v, a, j, ext);
+                    const double D_sc = 1.0 - (c / b) / b;
+                    if (D_sc > 0.0 && std::isfinite(D_sc)) {
+                        const double D_sqrt = abs_b * std::sqrt(D_sc);
+                        const double q = -b - std::copysign(D_sqrt, b);
+                        check_position_extremum(q, t_sum, t, p, v, a, j, ext);
+                        if (q != 0.0 && std::isfinite(q)) {
+                            check_position_extremum(c / q, t_sum, t, p, v, a, j, ext);
+                        }
+                    }
                 }
             }
         } else if (a != 0.0) {
@@ -630,18 +647,35 @@ public:
             };
 
             if (seg_j != 0.0) {
-                const double D = seg_a * seg_a - 2.0 * seg_j * seg_v;
-                if (D >= 0.0) {
-                    const double D_sqrt = std::sqrt(D);
-                    if (seg_a != 0.0) {
-                        const double q = -seg_a - std::copysign(D_sqrt, seg_a);
-                        add_knot((q / seg_j) / seg_t);
-                        if (q != 0.0) {
-                            add_knot(((2.0 * seg_v) / q) / seg_t);
+                const double b = seg_a / seg_j;
+                const double c = 2.0 * (seg_v / seg_j);
+                if (std::isfinite(b) && std::isfinite(c)) {
+                    const double abs_b = std::abs(b);
+                    if (abs_b <= 1e150) {
+                        const double D_t = b * b - c;
+                        if (D_t >= 0.0 && std::isfinite(D_t)) {
+                            const double D_sqrt = std::sqrt(D_t);
+                            if (b != 0.0) {
+                                const double q = -b - std::copysign(D_sqrt, b);
+                                add_knot(q / seg_t);
+                                if (q != 0.0) {
+                                    add_knot((c / q) / seg_t);
+                                }
+                            } else {
+                                add_knot(-D_sqrt / seg_t);
+                                add_knot(D_sqrt / seg_t);
+                            }
                         }
                     } else {
-                        add_knot((-D_sqrt / seg_j) / seg_t);
-                        add_knot((D_sqrt / seg_j) / seg_t);
+                        const double D_sc = 1.0 - (c / b) / b;
+                        if (D_sc >= 0.0 && std::isfinite(D_sc)) {
+                            const double D_sqrt = abs_b * std::sqrt(D_sc);
+                            const double q = -b - std::copysign(D_sqrt, b);
+                            add_knot(q / seg_t);
+                            if (q != 0.0 && std::isfinite(q)) {
+                                add_knot((c / q) / seg_t);
+                            }
+                        }
                     }
                 }
             } else if (seg_a != 0.0) {

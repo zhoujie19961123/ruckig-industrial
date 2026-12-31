@@ -1,6 +1,8 @@
 // Include Eigen before Ruckig
 #include <Eigen/Core> // Version 3.4 or later
 
+#include <iostream>
+
 #include <ruckig/ruckig.hpp>
 
 #include "plotter.hpp"
@@ -35,10 +37,15 @@ int main() {
 
     // Generate the trajectory within the control loop
     std::cout << "t | position" << std::endl;
-    while (ruckig.update(input, output) == Result::Working) {
+    Result res = Result::Working;
+    while ((res = ruckig.update(input, output)) == Result::Working) {
         std::cout << output.time << " | " << pretty_print(output.new_position) << std::endl;
 
         output.pass_to_input(input);
+    }
+    if (res != Result::Finished) {
+        std::cerr << "Ruckig error: " << static_cast<int>(res) << std::endl;
+        return -1;
     }
 
     std::cout << "Trajectory duration: " << output.trajectory.get_duration() << " [s]." << std::endl;

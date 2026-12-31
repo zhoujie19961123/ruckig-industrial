@@ -73,7 +73,7 @@ PositionThirdOrderStep1::PositionThirdOrderStep1(double p0, double v0, double a0
 }
 
 void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax, bool) const {
-    if (vMax == 0.0) {
+    if (vMax == 0.0 || jMax_jMax == 0.0 || !std::isfinite(jMax_jMax)) {
         return;
     }
     const double base_max = std::max({std::abs(jMax), std::abs(a0), std::abs(af), std::abs(v0), std::abs(vf), std::abs(pd)});
@@ -83,19 +83,27 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     const bool a_max_ok = (std::abs(aMax) < 1e50);
     const bool a_min_ok = (std::abs(aMin) < 1e50);
 
-    // ACC0_ACC1_VEL
-    if (a_max_ok && a_min_ok) {
-        profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
-        profile->t[1] = (a0_a0/2 - aMax*aMax - jMax*(v0 - vMax))/(aMax*jMax);
-        profile->t[2] = aMax/jMax;
-        profile->t[3] = (3*(a0_p4*aMin - af_p4*aMax) + 8*aMax*aMin*(af_p3 - a0_p3 + 3*jMax*(a0*v0 - af*vf)) + 6*a0_a0*aMin*(aMax*aMax - 2*jMax*v0) - 6*af_af*aMax*(aMin*aMin - 2*jMax*vf) - 12*jMax*(aMax*aMin*(aMax*(v0 + vMax) - aMin*(vf + vMax) - 2*jMax*pd) + (aMin - aMax)*jMax*vMax*vMax + jMax*(aMax*vf_vf - aMin*v0_v0)))/(24*aMax*aMin*jMax_jMax*vMax);
-        profile->t[4] = -aMin/jMax;
-        profile->t[5] = -(af_af/2 - aMin*aMin - jMax*(vf - vMax))/(aMin*jMax);
-        profile->t[6] = clamp_tiny_neg_t(profile->t[4] + af/jMax, std::max(std::abs(profile->t[4]), std::abs(af/jMax)), jMax);
+    const double d_aMax_j = aMax * jMax;
+    const double d_aMin_j = aMin * jMax;
+    const bool d_aMax_j_ok = (a_max_ok && d_aMax_j != 0.0 && std::isfinite(d_aMax_j));
+    const bool d_aMin_j_ok = (a_min_ok && d_aMin_j != 0.0 && std::isfinite(d_aMin_j));
 
-        if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0_ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
-            add_profile(profile);
-            return;
+    // ACC0_ACC1_VEL
+    if (d_aMax_j_ok && d_aMin_j_ok) {
+        const double d_all = 24*aMax*aMin*jMax_jMax*vMax;
+        if (d_all != 0.0 && std::isfinite(d_all)) {
+            profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
+            profile->t[1] = (a0_a0/2 - aMax*aMax - jMax*(v0 - vMax))/d_aMax_j;
+            profile->t[2] = aMax/jMax;
+            profile->t[3] = (3*(a0_p4*aMin - af_p4*aMax) + 8*aMax*aMin*(af_p3 - a0_p3 + 3*jMax*(a0*v0 - af*vf)) + 6*a0_a0*aMin*(aMax*aMax - 2*jMax*v0) - 6*af_af*aMax*(aMin*aMin - 2*jMax*vf) - 12*jMax*(aMax*aMin*(aMax*(v0 + vMax) - aMin*(vf + vMax) - 2*jMax*pd) + (aMin - aMax)*jMax*vMax*vMax + jMax*(aMax*vf_vf - aMin*v0_v0)))/d_all;
+            profile->t[4] = -aMin/jMax;
+            profile->t[5] = -(af_af/2 - aMin*aMin - jMax*(vf - vMax))/d_aMin_j;
+            profile->t[6] = clamp_tiny_neg_t(profile->t[4] + af/jMax, std::max(std::abs(profile->t[4]), std::abs(af/jMax)), jMax);
+
+            if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0_ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
+                add_profile(profile);
+                return;
+            }
         }
     }
 
@@ -103,13 +111,15 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     const double t_acc0_ref_sq = a0_a0/(2*jMax_jMax) + (std::abs(vMax) + std::abs(v0))/std::abs(jMax);
     const double t_acc0_sq = clamp_tiny_neg_sq(a0_a0/(2*jMax_jMax) + (vMax - v0)/jMax, t_acc0_ref_sq);
     const bool t_acc0_ok = (t_acc0_sq >= 0.0 && std::isfinite(t_acc0_sq));
-    const double t_acc0 = t_acc0_ok ? std::sqrt(t_acc0_sq) : std::numeric_limits<double>::quiet_NaN();
+    const double t_acc0 = t_acc0_ok ? std::sqrt(t_acc0_sq) : 0.0;
+    const double d_acc1 = 24*aMin*jMax_jMax*vMax;
+    const bool d_acc1_ok = (a_min_ok && d_acc1 != 0.0 && std::isfinite(d_acc1));
 
-    if (a_min_ok && t_acc0_ok) {
+    if (d_acc1_ok && t_acc0_ok) {
         profile->t[0] = clamp_tiny_neg_t(t_acc0 - a0/jMax, std::max(std::abs(t_acc0), std::abs(a0/jMax)), jMax);
         profile->t[1] = 0;
         profile->t[2] = t_acc0;
-        profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*t_acc0*(a0_a0 - 2*jMax*(v0 + vMax))))/(24*aMin*jMax_jMax*vMax);
+        profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*t_acc0*(a0_a0 - 2*jMax*(v0 + vMax))))/d_acc1;
         // profile->t[4] = -aMin/jMax;
         // profile->t[5] = -(af_af/2 - aMin*aMin + jMax*(vMax - vf))/(aMin*jMax);
         // profile->t[6] = profile->t[4] + af/jMax;
@@ -123,11 +133,11 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     // Handle sqrt 1-ULP amplification when a0/jMax is small and state lies on the t[2] boundary (t[0] == 0)
     const double t_a0_zero = a0/jMax;
     const bool need_a0_fallback = (t_a0_zero >= 0.0 && (!t_acc0_ok || t_acc0 < t_a0_zero));
-    if (a_min_ok && need_a0_fallback) {
+    if (d_acc1_ok && need_a0_fallback) {
         profile->t[0] = 0;
         profile->t[1] = 0;
         profile->t[2] = t_a0_zero;
-        profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*t_a0_zero*(a0_a0 - 2*jMax*(v0 + vMax))))/(24*aMin*jMax_jMax*vMax);
+        profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*t_a0_zero*(a0_a0 - 2*jMax*(v0 + vMax))))/d_acc1;
 
         if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
             add_profile(profile);
@@ -139,13 +149,15 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     const double t_acc1_ref_sq = af_af/(2*jMax_jMax) + (std::abs(vMax) + std::abs(vf))/std::abs(jMax);
     const double t_acc1_sq = clamp_tiny_neg_sq(af_af/(2*jMax_jMax) + (vMax - vf)/jMax, t_acc1_ref_sq);
     const bool t_acc1_ok = (t_acc1_sq >= 0.0 && std::isfinite(t_acc1_sq));
-    const double t_acc1 = t_acc1_ok ? std::sqrt(t_acc1_sq) : std::numeric_limits<double>::quiet_NaN();
+    const double t_acc1 = t_acc1_ok ? std::sqrt(t_acc1_sq) : 0.0;
+    const double d_acc0 = 24*aMax*jMax_jMax*vMax;
+    const bool d_acc0_ok = (d_aMax_j_ok && d_acc0 != 0.0 && std::isfinite(d_acc0));
 
-    if (a_max_ok && t_acc1_ok) {
+    if (d_acc0_ok && t_acc1_ok) {
         profile->t[0] = clamp_tiny_neg_t((-a0 + aMax)/jMax, std::max(std::abs(a0), std::abs(aMax))/jMax, jMax);
-        profile->t[1] = (a0_a0/2 - aMax*aMax - jMax*(v0 - vMax))/(aMax*jMax);
+        profile->t[1] = (a0_a0/2 - aMax*aMax - jMax*(v0 - vMax))/d_aMax_j;
         profile->t[2] = aMax/jMax;
-        profile->t[3] = (3*a0_p4 + 8*aMax*(af_p3 - a0_p3) + 24*aMax*jMax*(a0*v0 - af*vf) + 6*a0_a0*(aMax*aMax - 2*jMax*v0) - 12*jMax*(-2*aMax*jMax*pd + aMax*aMax*(v0 + vMax) + jMax*(vMax*vMax - v0_v0) + aMax*t_acc1*(-af_af + 2*(vf + vMax)*jMax)))/(24*aMax*jMax_jMax*vMax);
+        profile->t[3] = (3*a0_p4 + 8*aMax*(af_p3 - a0_p3) + 24*aMax*jMax*(a0*v0 - af*vf) + 6*a0_a0*(aMax*aMax - 2*jMax*v0) - 12*jMax*(-2*aMax*jMax*pd + aMax*aMax*(v0 + vMax) + jMax*(vMax*vMax - v0_v0) + aMax*t_acc1*(-af_af + 2*(vf + vMax)*jMax)))/d_acc0;
         profile->t[4] = t_acc1;
         profile->t[5] = 0;
         profile->t[6] = clamp_tiny_neg_t(t_acc1 + af/jMax, std::max(std::abs(t_acc1), std::abs(af/jMax)), jMax);
@@ -159,8 +171,8 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     // Symmetric fallback: handle sqrt 1-ULP amplification when -af/jMax is small and target lies on the t[4] boundary (t[6] == 0)
     const double t_af_zero = -af/jMax;
     const bool need_af_fallback = (t_af_zero >= 0.0 && (!t_acc1_ok || t_acc1 < t_af_zero));
-    if (a_max_ok && need_af_fallback) {
-        profile->t[3] = (3*a0_p4 + 8*aMax*(af_p3 - a0_p3) + 24*aMax*jMax*(a0*v0 - af*vf) + 6*a0_a0*(aMax*aMax - 2*jMax*v0) - 12*jMax*(-2*aMax*jMax*pd + aMax*aMax*(v0 + vMax) + jMax*(vMax*vMax - v0_v0) + aMax*t_af_zero*(-af_af + 2*(vf + vMax)*jMax)))/(24*aMax*jMax_jMax*vMax);
+    if (d_acc0_ok && need_af_fallback) {
+        profile->t[3] = (3*a0_p4 + 8*aMax*(af_p3 - a0_p3) + 24*aMax*jMax*(a0*v0 - af*vf) + 6*a0_a0*(aMax*aMax - 2*jMax*v0) - 12*jMax*(-2*aMax*jMax*pd + aMax*aMax*(v0 + vMax) + jMax*(vMax*vMax - v0_v0) + aMax*t_af_zero*(-af_af + 2*(vf + vMax)*jMax)))/d_acc0;
         profile->t[4] = t_af_zero;
         profile->t[5] = 0;
         profile->t[6] = 0;
@@ -172,12 +184,18 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     }
 
     // VEL
+    const double d_vel_3 = 3*jMax_jMax*vMax;
+    const double d_vel_1 = jMax*vMax;
+    if (d_vel_3 == 0.0 || !std::isfinite(d_vel_3) || d_vel_1 == 0.0 || !std::isfinite(d_vel_1)) {
+        return;
+    }
+
     // Solution 3/4
     auto try_vel = [&](double ta0, double t0, double ta1, double t6) -> bool {
         profile->t[0] = t0;
         profile->t[1] = 0;
         profile->t[2] = ta0;
-        profile->t[3] = (af_p3 - a0_p3)/(3*jMax_jMax*vMax) + (a0*v0 - af*vf + (af_af*ta1 + a0_a0*ta0)/2)/(jMax*vMax) - (v0/vMax + 1.0)*ta0 - (vf/vMax + 1.0)*ta1 + pd/vMax;
+        profile->t[3] = (af_p3 - a0_p3)/d_vel_3 + (a0*v0 - af*vf + (af_af*ta1 + a0_a0*ta0)/2)/d_vel_1 - (v0/vMax + 1.0)*ta0 - (vf/vMax + 1.0)*ta1 + pd/vMax;
         profile->t[4] = ta1;
         profile->t[5] = 0;
         profile->t[6] = t6;
@@ -189,10 +207,10 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
         return false;
     };
 
-    const double t0_norm = clamp_tiny_neg_t(t_acc0 - a0/jMax, std::max(std::abs(t_acc0), std::abs(a0/jMax)), jMax);
-    const double t6_norm = clamp_tiny_neg_t(t_acc1 + af/jMax, std::max(std::abs(t_acc1), std::abs(af/jMax)), jMax);
+    const double t0_norm = t_acc0_ok ? clamp_tiny_neg_t(t_acc0 - a0/jMax, std::max(std::abs(t_acc0), std::abs(a0/jMax)), jMax) : 0.0;
+    const double t6_norm = t_acc1_ok ? clamp_tiny_neg_t(t_acc1 + af/jMax, std::max(std::abs(t_acc1), std::abs(af/jMax)), jMax) : 0.0;
 
-    if (try_vel(t_acc0, t0_norm, t_acc1, t6_norm)) {
+    if (t_acc0_ok && t_acc1_ok && try_vel(t_acc0, t0_norm, t_acc1, t6_norm)) {
         return;
     }
     if (need_a0_fallback && t_acc1_ok && try_vel(t_a0_zero, 0.0, t_acc1, t6_norm)) {
@@ -214,12 +232,20 @@ void PositionThirdOrderStep1::time_acc0_acc1(ProfileIter& profile, double vMax, 
     if (!(lim_max < 1e50)) {
         return;
     }
-    double h1 = (3*(af_p4*aMax - a0_p4*aMin) + aMax*aMin*(8*(a0_p3 - af_p3) + 3*aMax*aMin*(aMax - aMin) + 6*aMin*af_af - 6*aMax*a0_a0) + 12*jMax*(aMax*aMin*((aMax - 2*a0)*v0 - (aMin - 2*af)*vf) + aMin*a0_a0*v0 - aMax*af_af*vf))/(3*(aMax - aMin)*jMax_jMax) + 4*(aMax*vf_vf - aMin*v0_v0 - 2*aMin*aMax*pd)/(aMax - aMin);
+    const double d_am = aMax - aMin;
+    const double d_h1 = 3*d_am*jMax_jMax;
+    const double d_aMax_j = 2*aMax*jMax;
+    const double d_aMin_j = 2*aMin*jMax;
+    if (d_am == 0.0 || !std::isfinite(d_am) || d_h1 == 0.0 || !std::isfinite(d_h1)
+        || d_aMax_j == 0.0 || !std::isfinite(d_aMax_j) || d_aMin_j == 0.0 || !std::isfinite(d_aMin_j)) {
+        return;
+    }
+    double h1 = (3*(af_p4*aMax - a0_p4*aMin) + aMax*aMin*(8*(a0_p3 - af_p3) + 3*aMax*aMin*d_am + 6*aMin*af_af - 6*aMax*a0_a0) + 12*jMax*(aMax*aMin*((aMax - 2*a0)*v0 - (aMin - 2*af)*vf) + aMin*a0_a0*v0 - aMax*af_af*vf))/d_h1 + 4*(aMax*vf_vf - aMin*v0_v0 - 2*aMin*aMax*pd)/d_am;
 
-    if (h1 >= 0) {
+    if (h1 >= 0 && std::isfinite(h1)) {
         h1 = std::sqrt(h1) / 2;
-        const double h2 = a0_a0/(2*aMax*jMax) + (aMin - 2*aMax)/(2*jMax) - v0/aMax;
-        const double h3 = -af_af/(2*aMin*jMax) - (aMax - 2*aMin)/(2*jMax) + vf/aMin;
+        const double h2 = a0_a0/d_aMax_j + (aMin - 2*aMax)/(2*jMax) - v0/aMax;
+        const double h3 = -af_af/d_aMin_j - (aMax - 2*aMin)/(2*jMax) + vf/aMin;
 
         // UDDU: Solution 2
         if (h2 > h1/aMax && h3 > -h1/aMin) {
@@ -258,11 +284,16 @@ void PositionThirdOrderStep1::time_acc0_acc1(ProfileIter& profile, double vMax, 
 
 void PositionThirdOrderStep1::time_all_none_acc0_acc1(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax, bool return_after_found) const {
     const double base_max = std::max({std::abs(jMax), std::abs(a0), std::abs(af), std::abs(v0), std::abs(vf), std::abs(pd)});
-    if (!(base_max < 1e50)) {
+    const double d_j3_none = 3*jMax*jMax_jMax;
+    if (!(base_max < 1e50) || jMax_jMax == 0.0 || !std::isfinite(jMax_jMax) || d_j3_none == 0.0 || !std::isfinite(d_j3_none)) {
         return;
     }
-    const bool a_max_ok = (std::abs(aMax) < 1e50);
-    const bool a_min_ok = (std::abs(aMin) < 1e50);
+    const double d_2aMax_j = 2*aMax*jMax;
+    const double d_2aMin_j = 2*jMax*aMin;
+    const double d_j4 = jMax_jMax*jMax_jMax;
+    const double d_12j4 = 12*d_j4;
+    const bool a_max_ok = (std::abs(aMax) < 1e50 && aMax != 0.0 && d_2aMax_j != 0.0 && std::isfinite(d_2aMax_j) && d_12j4 != 0.0 && std::isfinite(d_12j4));
+    const bool a_min_ok = (std::abs(aMin) < 1e50 && aMin != 0.0 && d_2aMin_j != 0.0 && std::isfinite(d_2aMin_j) && d_j4 != 0.0 && std::isfinite(d_j4));
     // NONE UDDU / UDUD Strategy: t7 == 0 (equals UDDU), this one is in particular prone to numerical issues
     const double h2_none = (a0_a0 - af_af)/(2*jMax) + (vf - v0);
     const double h2_h2 = h2_none*h2_none;
@@ -674,13 +705,19 @@ void PositionThirdOrderStep1::time_acc1_vel_two_step(ProfileIter& profile, doubl
     if (!(lim_max < 1e50)) {
         return;
     }
+    const double d_all = 24*aMin*jMax_jMax*vMax;
+    const double d_aMin_j = aMin*jMax;
+    if (aMin == 0.0 || jMax_jMax == 0.0 || !std::isfinite(jMax_jMax)
+        || d_all == 0.0 || !std::isfinite(d_all) || d_aMin_j == 0.0 || !std::isfinite(d_aMin_j)) {
+        return;
+    }
 
     profile->t[0] = 0;
     profile->t[1] = 0;
     profile->t[2] = a0/jMax;
-    profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*a0*(a0_a0 - 2*jMax*(v0 + vMax))/jMax))/(24*aMin*jMax_jMax*vMax);
+    profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*a0*(a0_a0 - 2*jMax*(v0 + vMax))/jMax))/d_all;
     profile->t[4] = -aMin/jMax;
-    profile->t[5] = -(af_af/2 - aMin*aMin + jMax*(vMax - vf))/(aMin*jMax);
+    profile->t[5] = -(af_af/2 - aMin*aMin + jMax*(vMax - vf))/d_aMin_j;
     profile->t[6] = profile->t[4] + af/jMax;
 
     if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
@@ -698,24 +735,29 @@ void PositionThirdOrderStep1::time_acc0_two_step(ProfileIter& profile, double vM
 
     // Two step
     if (a0 != 0.0) {
-        profile->t[0] = 0;
-        profile->t[1] = (af_af - a0_a0 + 2*jMax*(vf - v0))/(2*a0*jMax);
-        profile->t[2] = (a0 - af)/jMax;
-        profile->t[3] = 0;
-        profile->t[4] = 0;
-        profile->t[5] = 0;
-        profile->t[6] = 0;
+        const double d_a0_j = 2*a0*jMax;
+        if (d_a0_j != 0.0 && std::isfinite(d_a0_j)) {
+            profile->t[0] = 0;
+            profile->t[1] = (af_af - a0_a0 + 2*jMax*(vf - v0))/d_a0_j;
+            profile->t[2] = (a0 - af)/jMax;
+            profile->t[3] = 0;
+            profile->t[4] = 0;
+            profile->t[5] = 0;
+            profile->t[6] = 0;
 
-        if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin)) {
-            add_profile(profile);
-            return;
+            if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin)) {
+                add_profile(profile);
+                return;
+            }
         }
     }
 
     // Three step - Removed pf
-    if (a_max_ok) {
+    const double d_aMax_j = 2*aMax*jMax;
+    const bool d_aMax_j_ok = (a_max_ok && aMax != 0.0 && d_aMax_j != 0.0 && std::isfinite(d_aMax_j));
+    if (d_aMax_j_ok) {
         profile->t[0] = (-a0 + aMax)/jMax;
-        profile->t[1] = (a0_a0 + af_af - 2*aMax*aMax + 2*jMax*(vf - v0))/(2*aMax*jMax);
+        profile->t[1] = (a0_a0 + af_af - 2*aMax*aMax + 2*jMax*(vf - v0))/d_aMax_j;
         profile->t[2] = (-af + aMax)/jMax;
         profile->t[3] = 0;
         profile->t[4] = 0;
@@ -731,30 +773,34 @@ void PositionThirdOrderStep1::time_acc0_two_step(ProfileIter& profile, double vM
     // Three step - Removed aMax
     {
         const double h0 = 3*(af_af - a0_a0 + 2*jMax*(v0 + vf));
-        if (h0 != 0.0) {
+        const double jh0 = jMax * h0;
+        if (h0 != 0.0 && jh0 != 0.0 && std::isfinite(2.0 * jh0)) {
             const double h2 = a0_p3 + 2*af_p3 + 6*jMax_jMax*pd + 6*(af - a0)*jMax*vf - 3*a0*af_af;
-            const double h1 = std::sqrt(2*(2*h2*h2 + h0*(a0_p4 - 6*a0_a0*(af_af + 2*jMax*vf) + 8*a0*(af_p3 + 3*jMax_jMax*pd + 3*af*jMax*vf) - 3*(af_p4 + 4*af_af*jMax*vf + 4*jMax_jMax*(vf_vf - v0_v0))))) * std::abs(jMax) / jMax;
-            profile->t[0] = (4*af_p3 + 2*a0_p3 - 6*a0*af_af + 12*jMax_jMax*pd + 12*(af - a0)*jMax*vf + h1)/(2*jMax*h0);
-            profile->t[1] = -h1/(jMax*h0);
-            profile->t[2] = (-4*a0_p3 - 2*af_p3 + 6*a0_a0*af + 12*jMax_jMax*pd - 12*(af - a0)*jMax*v0 + h1)/(2*jMax*h0);
-            profile->t[3] = 0;
-            profile->t[4] = 0;
-            profile->t[5] = 0;
-            profile->t[6] = 0;
+            const double h1_sq = 2*(2*h2*h2 + h0*(a0_p4 - 6*a0_a0*(af_af + 2*jMax*vf) + 8*a0*(af_p3 + 3*jMax_jMax*pd + 3*af*jMax*vf) - 3*(af_p4 + 4*af_af*jMax*vf + 4*jMax_jMax*(vf_vf - v0_v0))));
+            if (h1_sq >= 0.0 && std::isfinite(h1_sq)) {
+                const double h1 = std::sqrt(h1_sq) * std::abs(jMax) / jMax;
+                profile->t[0] = (4*af_p3 + 2*a0_p3 - 6*a0*af_af + 12*jMax_jMax*pd + 12*(af - a0)*jMax*vf + h1)/(2.0 * jh0);
+                profile->t[1] = -h1/jh0;
+                profile->t[2] = (-4*a0_p3 - 2*af_p3 + 6*a0_a0*af + 12*jMax_jMax*pd - 12*(af - a0)*jMax*v0 + h1)/(2.0 * jh0);
+                profile->t[3] = 0;
+                profile->t[4] = 0;
+                profile->t[5] = 0;
+                profile->t[6] = 0;
 
-            if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin)) {
-                add_profile(profile);
-                return;
+                if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC0>(jMax, vMax, vMin, aMax, aMin)) {
+                    add_profile(profile);
+                    return;
+                }
             }
         }
     }
 
     // Three step - t=(aMax - aMin)/jMax
-    if (a_max_ok && a_min_ok) {
+    if (d_aMax_j_ok && a_min_ok) {
         const double t = (aMax - aMin)/jMax;
 
         profile->t[0] = (-a0 + aMax)/jMax;
-        profile->t[1] = (a0_a0 - af_af)/(2*aMax*jMax) + (vf - v0 + jMax*t*t)/aMax - 2*t;
+        profile->t[1] = (a0_a0 - af_af)/d_aMax_j + (vf - v0 + jMax*t*t)/aMax - 2*t;
         profile->t[2] = t;
         profile->t[3] = 0;
         profile->t[4] = 0;
@@ -776,8 +822,15 @@ void PositionThirdOrderStep1::time_vel_two_step(ProfileIter& profile, double vMa
     if (!(lim_max < 1e50)) {
         return;
     }
+    const double d_2j2 = 2*jMax_jMax;
+    const double d_vel_3 = 3*jMax_jMax*vMax;
+    const double d_vel_1 = jMax*vMax;
+    if (d_2j2 == 0.0 || !std::isfinite(d_2j2) || d_vel_3 == 0.0 || !std::isfinite(d_vel_3)
+        || d_vel_1 == 0.0 || !std::isfinite(d_vel_1)) {
+        return;
+    }
 
-    const double h1_sq = af_af/(2*jMax_jMax) + (vMax - vf)/jMax;
+    const double h1_sq = af_af/d_2j2 + (vMax - vf)/jMax;
     if (!(h1_sq >= 0.0 && std::isfinite(h1_sq))) {
         return;
     }
@@ -789,7 +842,7 @@ void PositionThirdOrderStep1::time_vel_two_step(ProfileIter& profile, double vMa
         profile->t[0] = -a0/jMax;
         profile->t[1] = 0;
         profile->t[2] = 0;
-        profile->t[3] = (af_p3 - a0_p3)/(3*jMax_jMax*vMax) + (a0*v0 - af*vf + (af_af*h1)/2)/(jMax*vMax) - (vf/vMax + 1.0)*h1 + pd/vMax;
+        profile->t[3] = (af_p3 - a0_p3)/d_vel_3 + (a0*v0 - af*vf + (af_af*h1)/2)/d_vel_1 - (vf/vMax + 1.0)*h1 + pd/vMax;
         profile->t[4] = h1;
         profile->t[5] = 0;
         profile->t[6] = h1 + af/jMax;
@@ -806,7 +859,7 @@ void PositionThirdOrderStep1::time_vel_two_step(ProfileIter& profile, double vMa
         profile->t[0] = 0;
         profile->t[1] = 0;
         profile->t[2] = a0/jMax;
-        profile->t[3] = (af_p3 - a0_p3)/(3*jMax_jMax*vMax) + (a0*v0 - af*vf + (af_af*h1 + a0_p3/jMax)/2)/(jMax*vMax) - (v0/vMax + 1.0)*a0/jMax - (vf/vMax + 1.0)*h1 + pd/vMax;
+        profile->t[3] = (af_p3 - a0_p3)/d_vel_3 + (a0*v0 - af*vf + (af_af*h1 + a0_p3/jMax)/2)/d_vel_1 - (v0/vMax + 1.0)*a0/jMax - (vf/vMax + 1.0)*h1 + pd/vMax;
         profile->t[4] = h1;
         profile->t[5] = 0;
         profile->t[6] = h1 + af/jMax;

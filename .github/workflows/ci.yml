@@ -64,7 +64,7 @@ jobs:
 
     - name: Install package
       working-directory: build
-      run: sudo apt-get install ./ruckig-*.deb
+      run: sudo apt-get install -y ./ruckig-*.deb
 
     - name: Test building examples
       working-directory: examples

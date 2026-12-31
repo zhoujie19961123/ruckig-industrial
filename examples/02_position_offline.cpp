@@ -1,3 +1,6 @@
+#include <iostream>
+#include <vector>
+
 #include <ruckig/ruckig.hpp>
 
 #include "plotter.hpp"
@@ -32,8 +35,8 @@ int main() {
 
     // Calculate the trajectory in an offline manner (outside of the control loop)
     Result result = ruckig.calculate(input, trajectory);
-    if (result == Result::ErrorInvalidInput) {
-        std::cout << "Invalid input!" << std::endl;
+    if (result != Result::Working && result != Result::Finished) {
+        std::cerr << "Ruckig error: " << static_cast<int>(result) << std::endl;
         return -1;
     }
 
@@ -51,5 +54,5 @@ int main() {
     // Get some info about the position extrema of the trajectory
     std::vector<Bound> position_extrema(degrees_of_freedom);
     trajectory.get_position_extrema(position_extrema);
-    std::cout << "Position extremas for DoF 4 are " << position_extrema[2].min << " (min) to " << position_extrema[2].max << " (max)" << std::endl;
+    std::cout << "Position extremas for DoF 3 are " << position_extrema[2].min << " (min) to " << position_extrema[2].max << " (max)" << std::endl;
 }

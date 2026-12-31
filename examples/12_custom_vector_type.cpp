@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <deque>
+#include <iostream>
 
 #include <ruckig/ruckig.hpp>
 
@@ -33,6 +35,9 @@ public:
     }
 
     bool operator==(const MinimalDofsVector<T, DOFs>& rhs) const {
+        if (data.size() != rhs.data.size()) {
+            return false;
+        }
         for (size_t dof = 0; dof < data.size(); ++dof) {
             if (data[dof] != rhs[dof]) {
                 return false;
@@ -66,10 +71,15 @@ int main() {
 
     // Generate the trajectory within the control loop
     std::cout << "t | position" << std::endl;
-    while (ruckig.update(input, output) == Result::Working) {
+    Result res = Result::Working;
+    while ((res = ruckig.update(input, output)) == Result::Working) {
         std::cout << output.time << " | " << pretty_print(output.new_position) << std::endl;
 
         output.pass_to_input(input);
+    }
+    if (res != Result::Finished) {
+        std::cerr << "Ruckig error: " << static_cast<int>(res) << std::endl;
+        return -1;
     }
 
     std::cout << "Trajectory duration: " << output.trajectory.get_duration() << " [s]." << std::endl;
